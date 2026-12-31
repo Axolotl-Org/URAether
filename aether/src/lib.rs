@@ -135,12 +135,16 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
                 ),
                 _ => None,
             };
-            return multicore::run_multicore(std::path::Path::new(trimmed), api_override).await;
+            return Box::pin(multicore::run_multicore(
+                std::path::Path::new(trimmed),
+                api_override,
+            ))
+            .await;
         }
     }
 
     if let Some(wanted) = register_request()? {
-        return register_identities(wanted, &base_config).await;
+        return Box::pin(register_identities(wanted, &base_config)).await;
     }
 
     let listen: SocketAddr = match crate::settings::var("AETHER_SOCKS") {
@@ -156,16 +160,16 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
 
     if tor::mode() == tor::Mode::Only {
         let state = tor::state_dir(&base_config);
-        return tor::run_only(listeners.into_socks(), listen, state).await;
+        return Box::pin(tor::run_only(listeners.into_socks(), listen, state)).await;
     }
 
     if psiphon::mode() == psiphon::Mode::Only {
         let state = psiphon::state_dir(&base_config);
-        return psiphon::run_only(listeners.into_socks(), listen, state).await;
+        return Box::pin(psiphon::run_only(listeners.into_socks(), listen, state)).await;
     }
 
     if urnetwork::mode() == urnetwork::Mode::Only {
-        return urnetwork::run_only(listeners.into_socks(), listen).await;
+        return Box::pin(urnetwork::run_only(listeners.into_socks(), listen)).await;
     }
 
     let reverse_count = usize::from(tor::mode() == tor::Mode::Reverse)
@@ -187,16 +191,16 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
 
     if tor::mode() == tor::Mode::Only {
         let state = tor::state_dir(&base_config);
-        return tor::run_only(listeners.into_socks(), listen, state).await;
+        return Box::pin(tor::run_only(listeners.into_socks(), listen, state)).await;
     }
 
     if psiphon::mode() == psiphon::Mode::Only {
         let state = psiphon::state_dir(&base_config);
-        return psiphon::run_only(listeners.into_socks(), listen, state).await;
+        return Box::pin(psiphon::run_only(listeners.into_socks(), listen, state)).await;
     }
 
     if urnetwork::mode() == urnetwork::Mode::Only {
-        return urnetwork::run_only(listeners.into_socks(), listen).await;
+        return Box::pin(urnetwork::run_only(listeners.into_socks(), listen)).await;
     }
 
     if protocol != Protocol::WarpInWarp && !pinned_wiw.is_empty() {
@@ -346,7 +350,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
                 );
                 let _ech = tls::EchSession::start(resolve_ech().await?);
                 let lastconn_path = lastconn_path(&config_path);
-                run_masque(identity, listeners, lastconn_path, None).await
+                Box::pin(run_masque(identity, listeners, lastconn_path, None)).await
             }
             Protocol::WireGuard => {
                 let config_path = warp_config_path(&base_config);
@@ -359,7 +363,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
                 );
 
                 let lastconn_path = lastconn_path(&config_path);
-                run_wireguard(identity, listeners, lastconn_path).await
+                Box::pin(run_wireguard(identity, listeners, lastconn_path)).await
             }
             Protocol::WarpInWarp if !gool_classic() => {
                 select_masque_transport().await;
@@ -372,7 +376,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
                 );
                 let _ech = tls::EchSession::start(resolve_ech().await?);
                 let lastconn_path = lastconn_path(&config_path);
-                run_masque(identity, listeners, lastconn_path, Some(inner_path)).await
+                Box::pin(run_masque(identity, listeners, lastconn_path, Some(inner_path))).await
             }
             Protocol::WarpInWarp => {
                 let primary_path = warp_config_path(&base_config);
@@ -386,7 +390,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
                     secondary.device_id,
                     secondary.ipv4
                 );
-                run_gool(primary, secondary, listeners).await
+                Box::pin(run_gool(primary, secondary, listeners)).await
             }
             Protocol::MasqueInMasque => {
                 select_masque_transport().await;
@@ -402,7 +406,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
                     secondary.ipv4
                 );
                 let _ech = tls::EchSession::start(resolve_ech().await?);
-                run_mim(primary, secondary, listeners).await
+                Box::pin(run_mim(primary, secondary, listeners)).await
             }
         }
     };
