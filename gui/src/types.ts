@@ -153,4 +153,28 @@ export interface RuleTestResult {
   matched_rule: string | null;
 }
 
+export interface UrnetRegisterArgs {
+  apiUrl?: string;
+  userName: string;
+  userAuth: string;
+  password: string;
+  networkName: string;
+  referralCode?: string;
+  terms: boolean;
+  useLocalProxy?: boolean;
+}
+
+export interface UrnetRegisterResponse {
+  status: "verified" | "verification_required";
+  by_jwt: string | null;
+  network_name: string | null;
+  user_auth: string | null;
+  send_error: string | null;
+  seedphrase: string | null;
+}
+
+export interface UrnetVerifyResponse {
+  by_jwt: string;
+}
+
 export type PageId = "dashboard" | "cores" | "rules" | "logs" | "settings";

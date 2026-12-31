@@ -1,5 +1,6 @@
 mod process;
 mod sysproxy;
+mod urnet_auth;
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -445,6 +446,68 @@ fn set_system_proxy(state: State<'_, AppState>, enable: bool) -> Result<bool, St
     state.sysproxy.set(enable, proxy)
 }
 
+fn resolve_optional_proxy(state: &AppState, use_local_proxy: bool) -> Option<String> {
+    if !use_local_proxy || !state.proc_mgr.is_running() {
+        return None;
+    }
+    let cfg = state.read_config().ok()?;
+    let socks = cfg.listen.socks.trim();
+    if socks.is_empty() {
+        None
+    } else {
+        Some(format!("socks5h://{socks}"))
+    }
+}
+
+#[tauri::command]
+async fn urnetwork_register(
+    state: State<'_, AppState>,
+    api_url: Option<String>,
+    user_name: String,
+    user_auth: String,
+    password: String,
+    network_name: String,
+    referral_code: Option<String>,
+    terms: bool,
+    use_local_proxy: Option<bool>,
+) -> Result<urnet_auth::UrnetRegisterResponse, String> {
+    let proxy_url = resolve_optional_proxy(&state, use_local_proxy.unwrap_or(false));
+    urnet_auth::register(urnet_auth::UrnetRegisterArgs {
+        api_url,
+        user_name,
+        user_auth,
+        password,
+        network_name,
+        referral_code,
+        terms,
+        proxy_url,
+    })
+    .await
+}
+
+#[tauri::command]
+async fn urnetwork_verify(
+    state: State<'_, AppState>,
+    api_url: Option<String>,
+    user_auth: String,
+    verify_code: String,
+    use_local_proxy: Option<bool>,
+) -> Result<urnet_auth::UrnetVerifyResponse, String> {
+    let proxy_url = resolve_optional_proxy(&state, use_local_proxy.unwrap_or(false));
+    urnet_auth::verify(api_url.as_deref(), &user_auth, &verify_code, proxy_url.as_deref()).await
+}
+
+#[tauri::command]
+async fn urnetwork_verify_send(
+    state: State<'_, AppState>,
+    api_url: Option<String>,
+    user_auth: String,
+    use_local_proxy: Option<bool>,
+) -> Result<String, String> {
+    let proxy_url = resolve_optional_proxy(&state, use_local_proxy.unwrap_or(false));
+    urnet_auth::verify_send(api_url.as_deref(), &user_auth, proxy_url.as_deref()).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::new();
@@ -472,6 +535,9 @@ pub fn run() {
             test_rule,
             get_rule_presets,
             set_system_proxy,
+            urnetwork_register,
+            urnetwork_verify,
+            urnetwork_verify_send,
         ])
         .build(tauri::generate_context!())
         .expect("error while building URAether GUI")

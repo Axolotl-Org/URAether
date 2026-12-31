@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { formatBytes } from "../api";
+import { Copy, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { api, formatBytes } from "../api";
 import type {
   CoreKind,
   CoreProfile,
@@ -34,7 +34,7 @@ const CORE_KINDS: { value: CoreKind; label: string }[] = [
   { value: "http", label: "外部 HTTP 代理" },
 ];
 
-type UrAuthMode = "endpoint" | "auth_code" | "jwt" | "password";
+type UrAuthMode = "endpoint" | "auth_code" | "jwt" | "password" | "register";
 
 function detectUrAuthMode(core: CoreProfile): UrAuthMode {
   const u = core.urnetwork;
@@ -73,16 +73,173 @@ export default function CoresPage({
   const [editingGroup, setEditingGroup] = useState<ProxyGroup | null>(null);
   const [editGroupIdx, setEditGroupIdx] = useState<number | null>(null);
 
+  // URNetwork registration state
+  const [regUserAuth, setRegUserAuth] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regConfirmPwd, setRegConfirmPwd] = useState("");
+  const [regNetworkName, setRegNetworkName] = useState("");
+  const [regUserName, setRegUserName] = useState("");
+  const [regReferral, setRegReferral] = useState("");
+  const [regApiUrl, setRegApiUrl] = useState("https://api.bringyour.com");
+  const [regTerms, setRegTerms] = useState(false);
+  const [regUseProxy, setRegUseProxy] = useState(false);
+  const [regBusy, setRegBusy] = useState(false);
+  const [regError, setRegError] = useState<string | null>(null);
+  const [regSuccess, setRegSuccess] = useState<string | null>(null);
+  const [regPendingAuth, setRegPendingAuth] = useState<string | null>(null);
+  const [regSendError, setRegSendError] = useState<string | null>(null);
+  const [regVerifyCode, setRegVerifyCode] = useState("");
+  const [regSeedphrase, setRegSeedphrase] = useState<string | null>(null);
+
+  const resetRegState = (apiUrl?: string | null) => {
+    setRegUserAuth("");
+    setRegPassword("");
+    setRegConfirmPwd("");
+    setRegNetworkName("");
+    setRegUserName("");
+    setRegReferral("");
+    setRegApiUrl(apiUrl || "https://api.bringyour.com");
+    setRegTerms(false);
+    setRegUseProxy(false);
+    setRegBusy(false);
+    setRegError(null);
+    setRegSuccess(null);
+    setRegPendingAuth(null);
+    setRegSendError(null);
+    setRegVerifyCode("");
+    setRegSeedphrase(null);
+  };
+
   const openAddCore = () => {
     setEditIndex(null);
     setUrAuthMode("auth_code");
+    resetRegState();
     setEditingCore(emptyCore());
   };
 
   const openEditCore = (core: CoreProfile, idx: number) => {
     setEditIndex(idx);
     setUrAuthMode(detectUrAuthMode(core));
+    resetRegState(core.urnetwork?.api_url);
     setEditingCore(JSON.parse(JSON.stringify(core)));
+  };
+
+  const applyRegisteredJwt = (jwt: string, seedphrase?: string | null) => {
+    if (!editingCore) return;
+    const trimmedApi = regApiUrl.trim();
+    const isCustomApi = trimmedApi && trimmedApi !== "https://api.bringyour.com";
+    setEditingCore({
+      ...editingCore,
+      urnetwork: {
+        ...editingCore.urnetwork,
+        jwt,
+        user_auth: regUserAuth.trim() || editingCore.urnetwork?.user_auth,
+        password: regPassword || editingCore.urnetwork?.password,
+        api_url: isCustomApi ? trimmedApi : editingCore.urnetwork?.api_url,
+      },
+    });
+    setRegPendingAuth(null);
+    setRegSendError(null);
+    setRegSeedphrase(seedphrase || null);
+    setRegSuccess("注册并获取 JWT 成功！已自动填入凭据，点击下方「保存」生效。");
+    setUrAuthMode("jwt");
+    notify("URNetwork 账号注册成功，JWT 已自动填入");
+  };
+
+  const handleRegisterSubmit = async () => {
+    setRegError(null);
+    setRegSuccess(null);
+    setRegSendError(null);
+    if (!regTerms) {
+      setRegError("请先勾选同意 URNetwork 服务条款");
+      return;
+    }
+    if (!regUserAuth.trim()) {
+      setRegError("请填写邮箱或手机号");
+      return;
+    }
+    if (!regPassword) {
+      setRegError("请设置密码");
+      return;
+    }
+    if (regPassword !== regConfirmPwd) {
+      setRegError("两次输入的密码不一致");
+      return;
+    }
+    if (!regNetworkName.trim()) {
+      setRegError("请填写网络名称");
+      return;
+    }
+    setRegBusy(true);
+    try {
+      const res = await api.urnetworkRegister({
+        apiUrl: regApiUrl.trim() || undefined,
+        userName: regUserName.trim() || regNetworkName.trim(),
+        userAuth: regUserAuth.trim(),
+        password: regPassword,
+        networkName: regNetworkName.trim(),
+        referralCode: regReferral.trim() || undefined,
+        terms: regTerms,
+        useLocalProxy: regUseProxy,
+      });
+      if (res.status === "verified" && res.by_jwt) {
+        applyRegisteredJwt(res.by_jwt, res.seedphrase);
+      } else {
+        setRegPendingAuth(res.user_auth || regUserAuth.trim());
+        setRegSendError(res.send_error || null);
+        if (res.send_error) {
+          setRegError(`验证码发送失败：${res.send_error}`);
+        } else {
+          notify("验证码已发送，请查收邮箱或短信");
+        }
+      }
+    } catch (err) {
+      setRegError(String(err));
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
+  const handleVerifySubmit = async () => {
+    if (!regPendingAuth) return;
+    setRegError(null);
+    if (!regVerifyCode.trim()) {
+      setRegError("请输入收到的验证码");
+      return;
+    }
+    setRegBusy(true);
+    try {
+      const res = await api.urnetworkVerify({
+        apiUrl: regApiUrl.trim() || undefined,
+        userAuth: regPendingAuth,
+        verifyCode: regVerifyCode.trim(),
+        useLocalProxy: regUseProxy,
+      });
+      applyRegisteredJwt(res.by_jwt);
+    } catch (err) {
+      setRegError(String(err));
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
+  const handleResendCode = async () => {
+    if (!regPendingAuth) return;
+    setRegError(null);
+    setRegSendError(null);
+    setRegBusy(true);
+    try {
+      const msg = await api.urnetworkVerifySend({
+        apiUrl: regApiUrl.trim() || undefined,
+        userAuth: regPendingAuth,
+        useLocalProxy: regUseProxy,
+      });
+      notify(msg);
+    } catch (err) {
+      setRegError(String(err));
+    } finally {
+      setRegBusy(false);
+    }
   };
 
   const saveCoreModal = async () => {
@@ -352,17 +509,212 @@ export default function CoresPage({
                       ["jwt", "JWT"],
                       ["password", "账号密码"],
                       ["endpoint", "本地 Endpoint"],
+                      ["register", "注册新账号"],
                     ] as [UrAuthMode, string][]
                   ).map(([m, label]) => (
                     <button
                       key={m}
                       className={`tab-btn ${urAuthMode === m ? "active" : ""}`}
-                      onClick={() => setUrAuthMode(m)}
+                      onClick={() => {
+                        setUrAuthMode(m);
+                        setRegError(null);
+                      }}
                     >
                       {label}
                     </button>
                   ))}
                 </div>
+
+                {regSuccess && (
+                  <div
+                    className="notice"
+                    style={{
+                      borderColor: "rgba(34, 197, 94, 0.45)",
+                      background: "var(--success-soft)",
+                    }}
+                  >
+                    {regSuccess}
+                    {regSeedphrase && (
+                      <div className="row" style={{ marginTop: 8 }}>
+                        <span className="mono" style={{ fontSize: 12 }}>
+                          恢复助记词（仅显示一次）：{regSeedphrase}
+                        </span>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(regSeedphrase);
+                            notify("已复制恢复助记词");
+                          }}
+                        >
+                          <Copy size={12} /> 复制
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {urAuthMode === "register" && (
+                  <div
+                    className="card"
+                    style={{
+                      padding: 14,
+                      boxShadow: "none",
+                      background: "var(--bg-elevated)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    {!regPendingAuth ? (
+                      <>
+                        <div className="grid-2">
+                          <div className="field">
+                            <label>邮箱 / 手机号 *</label>
+                            <input
+                              className="input"
+                              placeholder="name@example.com"
+                              value={regUserAuth}
+                              onChange={(e) => setRegUserAuth(e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>网络名称 (network_name) *</label>
+                            <input
+                              className="input"
+                              placeholder="my-uraether"
+                              value={regNetworkName}
+                              onChange={(e) => setRegNetworkName(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="grid-2">
+                          <div className="field">
+                            <label>密码 *</label>
+                            <input
+                              className="input"
+                              type="password"
+                              value={regPassword}
+                              onChange={(e) => setRegPassword(e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>确认密码 *</label>
+                            <input
+                              className="input"
+                              type="password"
+                              value={regConfirmPwd}
+                              onChange={(e) => setRegConfirmPwd(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="grid-2">
+                          <div className="field">
+                            <label>用户名（可选，默认同网络名称）</label>
+                            <input
+                              className="input"
+                              value={regUserName}
+                              onChange={(e) => setRegUserName(e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>邀请码（可选）</label>
+                            <input
+                              className="input"
+                              value={regReferral}
+                              onChange={(e) => setRegReferral(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="field">
+                          <label>API 地址</label>
+                          <input
+                            className="input mono"
+                            value={regApiUrl}
+                            onChange={(e) => setRegApiUrl(e.target.value)}
+                          />
+                        </div>
+                        <label className="switch">
+                          <input
+                            type="checkbox"
+                            checked={regUseProxy}
+                            disabled={!engineRunning}
+                            onChange={(e) => setRegUseProxy(e.target.checked)}
+                          />
+                          <span>
+                            通过当前本地 SOCKS5 代理发送请求
+                            {!engineRunning ? "（请先启动引擎）" : ""}
+                          </span>
+                        </label>
+                        <label className="switch">
+                          <input
+                            type="checkbox"
+                            checked={regTerms}
+                            onChange={(e) => setRegTerms(e.target.checked)}
+                          />
+                          <span>我同意 URNetwork 服务条款 (Terms of Service)</span>
+                        </label>
+                        {regError && <div className="notice error">{regError}</div>}
+                        <div className="row" style={{ justifyContent: "flex-end" }}>
+                          <button
+                            className="btn btn-primary"
+                            disabled={regBusy}
+                            onClick={() => void handleRegisterSubmit()}
+                          >
+                            {regBusy ? "提交中..." : "提交注册"}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ fontSize: 13 }}>
+                          账号 <strong>{regPendingAuth}</strong> 需要验证。
+                          {regSendError
+                            ? `（上次发送失败：${regSendError}，可点击重新发送）`
+                            : "请输入收到的数字验证码："}
+                        </div>
+                        <div className="field">
+                          <label>验证码</label>
+                          <input
+                            className="input mono"
+                            placeholder="例如 123456"
+                            value={regVerifyCode}
+                            onChange={(e) => setRegVerifyCode(e.target.value)}
+                            onKeyDown={(e) => e.key === "Enter" && void handleVerifySubmit()}
+                          />
+                        </div>
+                        {regError && <div className="notice error">{regError}</div>}
+                        <div className="between">
+                          <div className="row">
+                            <button
+                              className="btn btn-sm"
+                              disabled={regBusy}
+                              onClick={() => {
+                                setRegPendingAuth(null);
+                                setRegError(null);
+                              }}
+                            >
+                              返回修改信息
+                            </button>
+                            <button
+                              className="btn btn-sm"
+                              disabled={regBusy}
+                              onClick={() => void handleResendCode()}
+                            >
+                              重新发送验证码
+                            </button>
+                          </div>
+                          <button
+                            className="btn btn-primary"
+                            disabled={regBusy}
+                            onClick={() => void handleVerifySubmit()}
+                          >
+                            {regBusy ? "验证中..." : "验证并自动填入"}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
 
                 {urAuthMode === "endpoint" && (
                   <div className="field">
