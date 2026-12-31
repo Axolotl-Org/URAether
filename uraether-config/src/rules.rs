@@ -42,6 +42,7 @@ pub enum RuleType {
     IpCidr6,
     DstPort,
     GeoIp,
+    GeoSite,
     Match,
 }
 
@@ -56,6 +57,7 @@ impl RuleType {
             RuleType::IpCidr6 => "IP-CIDR6",
             RuleType::DstPort => "DST-PORT",
             RuleType::GeoIp => "GEOIP",
+            RuleType::GeoSite => "GEOSITE",
             RuleType::Match => "MATCH",
         }
     }
@@ -70,6 +72,7 @@ impl RuleType {
             "IP-CIDR6" => Some(RuleType::IpCidr6),
             "DST-PORT" | "PORT" => Some(RuleType::DstPort),
             "GEOIP" => Some(RuleType::GeoIp),
+            "GEOSITE" | "GEO-SITE" => Some(RuleType::GeoSite),
             "MATCH" | "FINAL" => Some(RuleType::Match),
             _ => None,
         }
@@ -147,304 +150,8 @@ pub fn is_private_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Curated representative major CN IPv4 prefixes for lightweight offline `GEOIP,CN` matching.
-/// For exhaustive precision users can also attach explicit `IP-CIDR` rules.
-const CN_V4_CIDRS: &[&str] = &[
-    "1.0.1.0/24",
-    "1.0.2.0/23",
-    "1.0.8.0/21",
-    "1.0.32.0/19",
-    "1.1.0.0/24",
-    "1.2.0.0/23",
-    "1.4.1.0/24",
-    "1.4.4.0/22",
-    "1.8.0.0/16",
-    "1.12.0.0/14",
-    "1.24.0.0/13",
-    "1.45.0.0/16",
-    "1.48.0.0/15",
-    "1.50.0.0/16",
-    "1.56.0.0/13",
-    "1.68.0.0/14",
-    "1.80.0.0/13",
-    "1.88.0.0/14",
-    "1.92.0.0/14",
-    "1.116.0.0/14",
-    "1.180.0.0/14",
-    "1.184.0.0/15",
-    "1.188.0.0/14",
-    "1.192.0.0/13",
-    "1.202.0.0/15",
-    "1.204.0.0/14",
-    "14.0.12.0/22",
-    "14.16.0.0/12",
-    "14.103.0.0/16",
-    "14.104.0.0/13",
-    "14.112.0.0/12",
-    "14.128.0.0/15",
-    "14.130.0.0/15",
-    "14.144.0.0/12",
-    "14.204.0.0/15",
-    "14.208.0.0/12",
-    "27.0.128.0/22",
-    "27.8.0.0/13",
-    "27.16.0.0/12",
-    "27.36.0.0/14",
-    "27.40.0.0/13",
-    "27.50.128.0/17",
-    "27.54.192.0/18",
-    "27.115.0.0/17",
-    "27.128.0.0/15",
-    "27.148.0.0/14",
-    "27.152.0.0/13",
-    "27.184.0.0/13",
-    "27.192.0.0/11",
-    "27.224.0.0/14",
-    "36.0.0.0/11",
-    "36.32.0.0/14",
-    "36.40.0.0/13",
-    "36.48.0.0/14",
-    "36.56.0.0/13",
-    "36.96.0.0/11",
-    "36.128.0.0/10",
-    "36.192.0.0/12",
-    "36.248.0.0/14",
-    "39.64.0.0/11",
-    "39.96.0.0/13",
-    "39.104.0.0/14",
-    "39.108.0.0/16",
-    "39.128.0.0/10",
-    "42.4.0.0/14",
-    "42.48.0.0/14",
-    "42.52.0.0/14",
-    "42.56.0.0/16",
-    "42.62.0.0/15",
-    "42.80.0.0/13",
-    "42.88.0.0/13",
-    "42.96.0.0/14",
-    "42.100.0.0/15",
-    "42.120.0.0/14",
-    "42.156.0.0/14",
-    "42.176.0.0/12",
-    "42.192.0.0/14",
-    "42.224.0.0/12",
-    "42.240.0.0/14",
-    "42.248.0.0/15",
-    "43.224.0.0/14",
-    "43.240.0.0/14",
-    "47.92.0.0/14",
-    "47.96.0.0/11",
-    "49.4.0.0/14",
-    "49.64.0.0/11",
-    "49.112.0.0/13",
-    "49.120.0.0/15",
-    "49.220.0.0/14",
-    "49.232.0.0/14",
-    "58.14.0.0/15",
-    "58.16.0.0/13",
-    "58.24.0.0/15",
-    "58.30.0.0/15",
-    "58.32.0.0/11",
-    "58.66.0.0/15",
-    "58.68.128.0/17",
-    "58.82.0.0/15",
-    "58.100.0.0/14",
-    "58.116.0.0/14",
-    "58.128.0.0/13",
-    "58.144.0.0/16",
-    "58.154.0.0/15",
-    "58.192.0.0/12",
-    "58.208.0.0/12",
-    "58.240.0.0/12",
-    "59.32.0.0/11",
-    "59.64.0.0/11",
-    "59.108.0.0/14",
-    "59.112.0.0/15",
-    "59.151.0.0/17",
-    "59.172.0.0/14",
-    "60.0.0.0/11",
-    "60.160.0.0/11",
-    "60.192.0.0/12",
-    "60.208.0.0/13",
-    "60.216.0.0/15",
-    "60.220.0.0/14",
-    "60.247.0.0/16",
-    "61.4.64.0/20",
-    "61.48.0.0/13",
-    "61.128.0.0/10",
-    "101.0.0.0/12",
-    "101.16.0.0/12",
-    "101.32.0.0/13",
-    "101.40.0.0/14",
-    "101.64.0.0/11",
-    "101.96.0.0/12",
-    "101.128.0.0/13",
-    "101.192.0.0/12",
-    "101.224.0.0/12",
-    "101.240.0.0/12",
-    "103.3.152.0/22",
-    "106.0.0.0/10",
-    "106.64.0.0/11",
-    "106.96.0.0/11",
-    "110.0.0.0/8",
-    "111.0.0.0/10",
-    "111.64.0.0/11",
-    "111.112.0.0/12",
-    "111.128.0.0/10",
-    "111.192.0.0/10",
-    "112.0.0.0/9",
-    "112.128.0.0/11",
-    "112.192.0.0/14",
-    "112.224.0.0/11",
-    "113.0.0.0/11",
-    "113.56.0.0/14",
-    "113.64.0.0/10",
-    "113.128.0.0/11",
-    "113.194.0.0/15",
-    "113.200.0.0/13",
-    "113.208.0.0/12",
-    "113.224.0.0/12",
-    "113.240.0.0/13",
-    "114.16.0.0/12",
-    "114.54.0.0/15",
-    "114.64.0.0/11",
-    "114.96.0.0/11",
-    "114.128.0.0/12",
-    "114.192.0.0/10",
-    "115.16.0.0/12",
-    "115.48.0.0/12",
-    "115.148.0.0/14",
-    "115.152.0.0/13",
-    "115.168.0.0/14",
-    "115.172.0.0/14",
-    "115.192.0.0/11",
-    "115.224.0.0/12",
-    "116.0.0.0/11",
-    "116.52.0.0/14",
-    "116.64.0.0/10",
-    "116.128.0.0/10",
-    "116.192.0.0/11",
-    "116.224.0.0/11",
-    "117.0.0.0/10",
-    "117.64.0.0/10",
-    "117.128.0.0/10",
-    "118.16.0.0/12",
-    "118.64.0.0/10",
-    "118.128.0.0/11",
-    "118.176.0.0/12",
-    "118.192.0.0/12",
-    "118.208.0.0/12",
-    "118.224.0.0/11",
-    "119.0.0.0/11",
-    "119.32.0.0/11",
-    "119.64.0.0/12",
-    "119.80.0.0/14",
-    "119.96.0.0/11",
-    "119.128.0.0/10",
-    "119.192.0.0/10",
-    "120.0.0.0/10",
-    "120.64.0.0/11",
-    "120.128.0.0/11",
-    "120.192.0.0/10",
-    "121.0.0.0/11",
-    "121.32.0.0/13",
-    "121.40.0.0/14",
-    "121.48.0.0/12",
-    "121.68.0.0/14",
-    "121.76.0.0/15",
-    "121.192.0.0/11",
-    "121.224.0.0/11",
-    "122.0.0.0/10",
-    "122.64.0.0/10",
-    "122.128.0.0/11",
-    "122.192.0.0/11",
-    "122.224.0.0/11",
-    "123.0.0.0/10",
-    "123.64.0.0/11",
-    "123.96.0.0/11",
-    "123.128.0.0/10",
-    "123.192.0.0/11",
-    "123.232.0.0/13",
-    "123.240.0.0/12",
-    "124.0.0.0/11",
-    "124.32.0.0/11",
-    "124.64.0.0/10",
-    "124.128.0.0/11",
-    "124.160.0.0/11",
-    "124.192.0.0/11",
-    "124.224.0.0/11",
-    "125.32.0.0/11",
-    "125.64.0.0/10",
-    "125.128.0.0/10",
-    "125.192.0.0/11",
-    "140.205.0.0/16",
-    "140.206.0.0/15",
-    "140.237.0.0/16",
-    "140.240.0.0/12",
-    "180.76.0.0/16",
-    "180.96.0.0/11",
-    "180.128.0.0/10",
-    "182.16.0.0/12",
-    "182.32.0.0/11",
-    "182.80.0.0/12",
-    "182.96.0.0/11",
-    "182.128.0.0/11",
-    "182.192.0.0/11",
-    "183.0.0.0/10",
-    "183.64.0.0/10",
-    "183.128.0.0/11",
-    "183.160.0.0/12",
-    "183.184.0.0/13",
-    "183.192.0.0/10",
-    "202.96.0.0/12",
-    "202.112.0.0/12",
-    "203.81.0.0/16",
-    "211.64.0.0/12",
-    "211.80.0.0/12",
-    "211.96.0.0/12",
-    "211.136.0.0/13",
-    "211.144.0.0/12",
-    "218.0.0.0/10",
-    "218.64.0.0/10",
-    "218.128.0.0/11",
-    "218.192.0.0/11",
-    "219.128.0.0/10",
-    "219.192.0.0/10",
-    "220.112.0.0/12",
-    "220.128.0.0/10",
-    "220.192.0.0/10",
-    "221.0.0.0/11",
-    "221.128.0.0/10",
-    "221.192.0.0/10",
-    "222.0.0.0/10",
-    "222.64.0.0/10",
-    "222.128.0.0/10",
-    "222.192.0.0/10",
-    "223.0.0.0/11",
-    "223.64.0.0/10",
-    "223.160.0.0/11",
-    "223.192.0.0/11",
-];
-
-fn cn_nets() -> &'static [IpNet] {
-    static NETS: std::sync::OnceLock<Vec<IpNet>> = std::sync::OnceLock::new();
-    NETS.get_or_init(|| {
-        CN_V4_CIDRS
-            .iter()
-            .filter_map(|s| s.parse::<IpNet>().ok())
-            .collect()
-    })
-}
-
 pub fn is_cn_ip(ip: IpAddr) -> bool {
-    let ip = match ip {
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => return false,
-        },
-        other => other,
-    };
-    cn_nets().iter().any(|net| net.contains(&ip))
+    crate::geodata::is_cn_ip(ip)
 }
 
 fn strip_rule_prefix(line: &str) -> &str {
@@ -574,12 +281,30 @@ impl ClashRule {
             }
             RuleType::GeoIp => {
                 let code = raw_pattern.to_ascii_uppercase();
-                if !matches!(code.as_str(), "PRIVATE" | "LAN" | "CN") {
+                if code.is_empty()
+                    || !code
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
                     return Err(format!(
-                        "当前内置 GEOIP 仅支持 PRIVATE、LAN、CN（收到 '{code}'）"
+                        "无效的 GEOIP 国家/分类代码 '{raw_pattern}'（例如: PRIVATE、CN、US、JP）"
                     ));
                 }
                 code
+            }
+            RuleType::GeoSite => {
+                let cat = raw_pattern.to_ascii_lowercase();
+                if cat.is_empty()
+                    || !cat.bytes().all(|b| {
+                        b.is_ascii_alphanumeric()
+                            || matches!(b, b'_' | b'-' | b'!' | b'@' | b'.')
+                    })
+                {
+                    return Err(format!(
+                        "无效的 GEOSITE 分类名称 '{raw_pattern}'（例如: cn、private、category-ai-!cn、google@cn）"
+                    ));
+                }
+                cat
             }
             RuleType::Match => unreachable!(),
         };
@@ -650,13 +375,17 @@ impl ClashRule {
                 }
                 RouteHost::Domain(_) => false,
             },
-            RuleType::GeoIp => match (self.pattern.as_str(), host) {
-                ("PRIVATE" | "LAN", RouteHost::Ip(ip)) => is_private_ip(ip),
-                ("PRIVATE" | "LAN", RouteHost::Domain(name)) => {
-                    name.eq_ignore_ascii_case("localhost") || name.to_ascii_lowercase().ends_with(".local")
+            RuleType::GeoIp => match host {
+                RouteHost::Ip(ip) => crate::geodata::match_geoip(&self.pattern, ip),
+                RouteHost::Domain(name) => {
+                    matches!(self.pattern.as_str(), "PRIVATE" | "LAN")
+                        && (name.eq_ignore_ascii_case("localhost")
+                            || name.to_ascii_lowercase().ends_with(".local"))
                 }
-                ("CN", RouteHost::Ip(ip)) => is_cn_ip(ip),
-                _ => false,
+            },
+            RuleType::GeoSite => match host {
+                RouteHost::Domain(name) => crate::geodata::match_geosite(&self.pattern, name),
+                RouteHost::Ip(_) => false,
             },
         }
     }
@@ -668,6 +397,7 @@ impl ClashRule {
                 | RuleType::DomainSuffix
                 | RuleType::DomainKeyword
                 | RuleType::DomainRegex
+                | RuleType::GeoSite
         )
     }
 }
@@ -745,19 +475,33 @@ impl RouteTable {
     }
 
     /// Decide using an optional sniffed hostname (TLS SNI / HTTP Host) alongside the original target.
+    /// Evaluates rules strictly in order so earlier IP/GEOIP rules are not skipped by a later MATCH.
     pub fn decide_with_sniff(
         &self,
         target: RouteHost<'_>,
         sniffed: Option<&str>,
         port: u16,
     ) -> RouteDecision {
-        if let Some(name) = sniffed {
-            let by_name = self.decide(RouteHost::Domain(name), port);
-            if by_name.matched_rule_index.is_some() {
-                return by_name;
+        for (idx, rule) in self.rules.iter().enumerate() {
+            let matched = if rule.rule_type == RuleType::Match {
+                true
+            } else {
+                sniffed.is_some_and(|name| rule.matches(RouteHost::Domain(name), port))
+                    || rule.matches(target, port)
+            };
+            if matched {
+                return RouteDecision {
+                    target: rule.target.clone(),
+                    matched_rule_index: Some(idx),
+                    matched_rule: Some(rule.raw.clone()),
+                };
             }
         }
-        self.decide(target, port)
+        RouteDecision {
+            target: self.default_target.clone(),
+            matched_rule_index: None,
+            matched_rule: None,
+        }
     }
 }
 
@@ -895,5 +639,58 @@ mod tests {
         );
         assert_eq!(d.target, RouteTarget::Core("UR-US".into()));
         assert_eq!(d.matched_rule_index, Some(0));
+    }
+
+    #[test]
+    fn parses_geosite_and_arbitrary_geoip_rules() {
+        let lines = vec![
+            "GEOSITE,private,DIRECT".into(),
+            "GEOSITE,google@cn,DIRECT".into(),
+            "GEOSITE,category-ai-!cn,UR-US".into(),
+            "GEOIP,PRIVATE,DIRECT,no-resolve".into(),
+            "GEOIP,US,UR-US,no-resolve".into(),
+            "GEOIP,CN,DIRECT,no-resolve".into(),
+            "MATCH,WARP".into(),
+        ];
+        let (table, errors) = RouteTable::from_rules(&lines, RouteTarget::Direct);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert_eq!(table.rules()[0].rule_type, RuleType::GeoSite);
+        assert_eq!(table.rules()[0].pattern, "private");
+        assert_eq!(table.rules()[1].pattern, "google@cn");
+        assert_eq!(table.rules()[4].rule_type, RuleType::GeoIp);
+        assert_eq!(table.rules()[4].pattern, "US");
+        assert!(table.rules()[4].no_resolve);
+        assert!(table.has_domain_rules());
+
+        // Invalid geosite/geoip names rejected
+        assert!(ClashRule::parse("GEOSITE,bad space,DIRECT").is_err());
+        assert!(ClashRule::parse("GEOIP,CN!,DIRECT").is_err());
+    }
+
+    #[test]
+    fn decide_with_sniff_respects_geoip_before_match() {
+        let lines = vec![
+            "DOMAIN-SUFFIX,chatgpt.com,UR-US".into(),
+            "GEOIP,CN,DIRECT,no-resolve".into(),
+            "MATCH,WARP".into(),
+        ];
+        let (table, errors) = RouteTable::from_rules(&lines, RouteTarget::Direct);
+        assert!(errors.is_empty());
+
+        let d = table.decide_with_sniff(
+            RouteHost::Ip("114.114.114.114".parse().unwrap()),
+            Some("unknown-cn-site.test"),
+            443,
+        );
+        assert_eq!(d.target, RouteTarget::Direct);
+        assert_eq!(d.matched_rule_index, Some(1));
+
+        let d2 = table.decide_with_sniff(
+            RouteHost::Ip("114.114.114.114".parse().unwrap()),
+            Some("chatgpt.com"),
+            443,
+        );
+        assert_eq!(d2.target, RouteTarget::Core("UR-US".into()));
+        assert_eq!(d2.matched_rule_index, Some(0));
     }
 }
