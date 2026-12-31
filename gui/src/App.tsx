@@ -21,7 +21,7 @@ import DashboardPage from "./pages/DashboardPage";
 import CoresPage from "./pages/CoresPage";
 import LogsPage from "./pages/LogsPage";
 import SettingsPage from "./pages/SettingsPage";
-import RulesPlaceholder from "./pages/RulesPlaceholder";
+import RulesPage from "./pages/RulesPage";
 
 const NAV_ITEMS: { id: PageId; label: string; icon: typeof Activity }[] = [
   { id: "dashboard", label: "总览", icon: Activity },
@@ -252,7 +252,14 @@ export default function App() {
           />
         )}
 
-        {page === "rules" && <RulesPlaceholder />}
+        {page === "rules" && config && (
+          <RulesPage
+            config={config}
+            engineRunning={status.running}
+            onRulesSaved={refreshAll}
+            notify={notify}
+          />
+        )}
 
         {page === "logs" && <LogsPage engineRunning={status.running} />}
 
