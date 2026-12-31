@@ -460,52 +460,34 @@ fn resolve_optional_proxy(state: &AppState, use_local_proxy: bool) -> Option<Str
 }
 
 #[tauri::command]
-async fn urnetwork_register(
+async fn urnetwork_create_passphrase(
     state: State<'_, AppState>,
     api_url: Option<String>,
-    user_name: String,
-    user_auth: String,
-    password: String,
-    network_name: String,
+    network_name: Option<String>,
     referral_code: Option<String>,
     terms: bool,
     use_local_proxy: Option<bool>,
-) -> Result<urnet_auth::UrnetRegisterResponse, String> {
+) -> Result<urnet_auth::UrnetPassphraseCreateResult, String> {
     let proxy_url = resolve_optional_proxy(&state, use_local_proxy.unwrap_or(false));
-    urnet_auth::register(urnet_auth::UrnetRegisterArgs {
-        api_url,
-        user_name,
-        user_auth,
-        password,
-        network_name,
-        referral_code,
+    urnet_auth::create_passphrase_account(
+        api_url.as_deref(),
+        network_name.as_deref(),
+        referral_code.as_deref(),
         terms,
-        proxy_url,
-    })
+        proxy_url.as_deref(),
+    )
     .await
 }
 
 #[tauri::command]
-async fn urnetwork_verify(
+async fn urnetwork_login_passphrase(
     state: State<'_, AppState>,
     api_url: Option<String>,
-    user_auth: String,
-    verify_code: String,
+    seedphrase: String,
     use_local_proxy: Option<bool>,
-) -> Result<urnet_auth::UrnetVerifyResponse, String> {
+) -> Result<urnet_auth::UrnetPassphraseLoginResult, String> {
     let proxy_url = resolve_optional_proxy(&state, use_local_proxy.unwrap_or(false));
-    urnet_auth::verify(api_url.as_deref(), &user_auth, &verify_code, proxy_url.as_deref()).await
-}
-
-#[tauri::command]
-async fn urnetwork_verify_send(
-    state: State<'_, AppState>,
-    api_url: Option<String>,
-    user_auth: String,
-    use_local_proxy: Option<bool>,
-) -> Result<String, String> {
-    let proxy_url = resolve_optional_proxy(&state, use_local_proxy.unwrap_or(false));
-    urnet_auth::verify_send(api_url.as_deref(), &user_auth, proxy_url.as_deref()).await
+    urnet_auth::login_with_passphrase(api_url.as_deref(), &seedphrase, proxy_url.as_deref()).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -535,9 +517,8 @@ pub fn run() {
             test_rule,
             get_rule_presets,
             set_system_proxy,
-            urnetwork_register,
-            urnetwork_verify,
-            urnetwork_verify_send,
+            urnetwork_create_passphrase,
+            urnetwork_login_passphrase,
         ])
         .build(tauri::generate_context!())
         .expect("error while building URAether GUI")

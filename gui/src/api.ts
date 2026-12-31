@@ -10,9 +10,8 @@ import type {
   RuleParseError,
   RulePreset,
   RuleTestResult,
-  UrnetRegisterArgs,
-  UrnetRegisterResponse,
-  UrnetVerifyResponse,
+  UrnetPassphraseCreateResponse,
+  UrnetPassphraseLoginResponse,
 } from "./types";
 
 export const api = {
@@ -58,19 +57,18 @@ export const api = {
   getRulePresets: () => invoke<RulePreset[]>("get_rule_presets"),
   setSystemProxy: (enable: boolean) =>
     invoke<boolean>("set_system_proxy", { enable }),
-  urnetworkRegister: (args: UrnetRegisterArgs) =>
-    invoke<UrnetRegisterResponse>("urnetwork_register", { ...args }),
-  urnetworkVerify: (args: {
+  urnetworkCreatePassphrase: (args: {
     apiUrl?: string;
-    userAuth: string;
-    verifyCode: string;
+    networkName?: string;
+    referralCode?: string;
+    terms: boolean;
     useLocalProxy?: boolean;
-  }) => invoke<UrnetVerifyResponse>("urnetwork_verify", args),
-  urnetworkVerifySend: (args: {
+  }) => invoke<UrnetPassphraseCreateResponse>("urnetwork_create_passphrase", args),
+  urnetworkLoginPassphrase: (args: {
     apiUrl?: string;
-    userAuth: string;
+    seedphrase: string;
     useLocalProxy?: boolean;
-  }) => invoke<string>("urnetwork_verify_send", args),
+  }) => invoke<UrnetPassphraseLoginResponse>("urnetwork_login_passphrase", args),
 };
 
 export function formatBytes(bytes: number): string {

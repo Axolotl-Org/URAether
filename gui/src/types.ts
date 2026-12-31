@@ -153,27 +153,13 @@ export interface RuleTestResult {
   matched_rule: string | null;
 }
 
-export interface UrnetRegisterArgs {
-  apiUrl?: string;
-  userName: string;
-  userAuth: string;
-  password: string;
-  networkName: string;
-  referralCode?: string;
-  terms: boolean;
-  useLocalProxy?: boolean;
-}
-
-export interface UrnetRegisterResponse {
-  status: "verified" | "verification_required";
-  by_jwt: string | null;
+export interface UrnetPassphraseCreateResponse {
+  by_jwt: string;
+  seedphrase: string;
   network_name: string | null;
-  user_auth: string | null;
-  send_error: string | null;
-  seedphrase: string | null;
 }
 
-export interface UrnetVerifyResponse {
+export interface UrnetPassphraseLoginResponse {
   by_jwt: string;
 }
 
