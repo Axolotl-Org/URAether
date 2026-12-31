@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   BootstrapInfo,
+  ConnectionEntry,
   CoreSnapshot,
   EngineStatus,
   GeoDataStatus,
@@ -36,6 +37,12 @@ export const api = {
     invoke<{ ok: boolean; error?: string }>("select_group", { group, member }),
   getLogs: (since?: number, limit?: number) =>
     invoke<{ logs: LogEntry[] }>("get_logs", { since, limit }),
+  getConnections: (since?: number, limit?: number) =>
+    invoke<{ connections: ConnectionEntry[]; seq: number }>("get_connections", {
+      since,
+      limit,
+    }),
+  clearConnections: () => invoke<{ ok: boolean }>("clear_connections"),
   getRules: () =>
     invoke<{ rules: string[]; default_core: string }>("get_rules"),
   updateRules: (rules: string[], defaultCore?: string) =>

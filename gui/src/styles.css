@@ -547,6 +547,26 @@ body,
   background: var(--bg-hover);
 }
 
+.conn-table-wrap {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  height: calc(100vh - 220px);
+  overflow: auto;
+}
+
+.conn-table-wrap .table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-card);
+}
+
+.conn-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 .toast {
   position: fixed;
   right: 22px;

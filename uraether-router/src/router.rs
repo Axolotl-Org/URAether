@@ -141,6 +141,7 @@ async fn decide_route_async(
                 target: rule.target.clone(),
                 matched_rule_index: Some(idx),
                 matched_rule: Some(rule.raw.clone()),
+                no_resolve: rule.no_resolve,
             };
         }
     }
@@ -149,16 +150,8 @@ async fn decide_route_async(
         target: table.default_target().clone(),
         matched_rule_index: None,
         matched_rule: None,
+        no_resolve: false,
     }
-}
-
-fn log_route(sup: &Supervisor, proto: &str, host: &str, port: u16, dest: &str, decision: &RouteDecision) {
-    let rule_info = decision.matched_rule.as_deref().unwrap_or("DEFAULT");
-    sup.logs.push(
-        "info",
-        "route",
-        format!("{proto} {host}:{port} -> {dest} ({rule_info})"),
-    );
 }
 
 fn normalize_ip(ip: IpAddr) -> IpAddr {
@@ -314,18 +307,22 @@ async fn handle_socks_client(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::
     }
 
     let display_host = sniffed.clone().unwrap_or_else(|| target.as_string());
+    let target_ip = match target {
+        Target::Ip(ip) => Some(ip),
+        Target::Domain(_) => None,
+    };
     let decision = decide_route_async(&sup, &target, sniffed.as_deref(), port).await;
 
     match &decision.target {
         RouteTarget::Reject => {
-            log_route(&sup, "tcp", &display_host, port, "REJECT", &decision);
+            sup.record_connection("tcp", &display_host, port, target_ip, "REJECT", &decision, None);
             if !replied {
                 reply_socks(&mut sock, REP_NOT_ALLOWED).await;
             }
             Ok(())
         }
         RouteTarget::Direct => {
-            log_route(&sup, "tcp", &display_host, port, "DIRECT", &decision);
+            sup.record_connection("tcp", &display_host, port, target_ip, "DIRECT", &decision, None);
             let client_ip = sock.peer_addr()?.ip();
             let host = target.as_string();
             let mut remote = match tokio::time::timeout(
@@ -364,20 +361,29 @@ async fn handle_socks_client(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::
         }
         RouteTarget::Core(name) => {
             let Some(backend) = sup.resolve_target(name) else {
-                log_route(
-                    &sup,
+                sup.record_connection(
                     "tcp",
                     &display_host,
                     port,
+                    target_ip,
                     &format!("UNAVAILABLE({name})"),
                     &decision,
+                    None,
                 );
                 if !replied {
                     reply_socks(&mut sock, REP_GENERAL).await;
                 }
                 return Ok(());
             };
-            log_route(&sup, "tcp", &display_host, port, &backend.name, &decision);
+            sup.record_connection(
+                "tcp",
+                &display_host,
+                port,
+                target_ip,
+                &backend.name,
+                &decision,
+                Some(backend.name.as_str()),
+            );
             let host = sniffed.clone().unwrap_or_else(|| target.as_string());
             let mut remote = match backend.upstream.connect_host(&host, port).await {
                 Ok(s) => s,
@@ -513,18 +519,22 @@ async fn handle_http_client(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::i
         Ok(ip) => Target::Ip(ip),
         Err(_) => Target::Domain(req.authority.clone()),
     };
+    let target_ip = match target {
+        Target::Ip(ip) => Some(ip),
+        Target::Domain(_) => None,
+    };
     let decision = decide_route_async(&sup, &target, None, req.port).await;
 
     let (mut remote, metrics) = match &decision.target {
         RouteTarget::Reject => {
-            log_route(&sup, "http", &req.authority, req.port, "REJECT", &decision);
+            sup.record_connection("http", &req.authority, req.port, target_ip, "REJECT", &decision, None);
             let _ = sock
                 .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
                 .await;
             return Ok(());
         }
         RouteTarget::Direct => {
-            log_route(&sup, "http", &req.authority, req.port, "DIRECT", &decision);
+            sup.record_connection("http", &req.authority, req.port, target_ip, "DIRECT", &decision, None);
             let client_ip = sock.peer_addr()?.ip();
             match tokio::time::timeout(
                 DIRECT_CONNECT_TIMEOUT,
@@ -543,20 +553,29 @@ async fn handle_http_client(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::i
         }
         RouteTarget::Core(name) => {
             let Some(backend) = sup.resolve_target(name) else {
-                log_route(
-                    &sup,
+                sup.record_connection(
                     "http",
                     &req.authority,
                     req.port,
+                    target_ip,
                     &format!("UNAVAILABLE({name})"),
                     &decision,
+                    None,
                 );
                 let _ = sock
                     .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
                     .await;
                 return Ok(());
             };
-            log_route(&sup, "http", &req.authority, req.port, &backend.name, &decision);
+            sup.record_connection(
+                "http",
+                &req.authority,
+                req.port,
+                target_ip,
+                &backend.name,
+                &decision,
+                Some(backend.name.as_str()),
+            );
             match backend
                 .upstream
                 .connect_host(&req.authority, req.port)

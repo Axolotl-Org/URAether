@@ -3,6 +3,7 @@ import {
   Activity,
   Cpu,
   Moon,
+  Network,
   ScrollText,
   Settings,
   Shield,
@@ -19,6 +20,7 @@ import type {
 } from "./types";
 import DashboardPage from "./pages/DashboardPage";
 import CoresPage from "./pages/CoresPage";
+import ConnectionsPage from "./pages/ConnectionsPage";
 import LogsPage from "./pages/LogsPage";
 import SettingsPage from "./pages/SettingsPage";
 import RulesPage from "./pages/RulesPage";
@@ -27,6 +29,7 @@ const NAV_ITEMS: { id: PageId; label: string; icon: typeof Activity }[] = [
   { id: "dashboard", label: "总览", icon: Activity },
   { id: "cores", label: "核心与链路", icon: Cpu },
   { id: "rules", label: "规则配置", icon: Shield },
+  { id: "connections", label: "连接历史", icon: Network },
   { id: "logs", label: "实时日志", icon: ScrollText },
   { id: "settings", label: "设置", icon: Settings },
 ];
@@ -347,6 +350,8 @@ export default function App() {
             notify={notify}
           />
         )}
+
+        {page === "connections" && <ConnectionsPage engineRunning={status.running} />}
 
         {page === "logs" && <LogsPage engineRunning={status.running} />}
 

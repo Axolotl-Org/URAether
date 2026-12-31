@@ -125,6 +125,8 @@ pub struct RouteDecision {
     pub target: RouteTarget,
     pub matched_rule_index: Option<usize>,
     pub matched_rule: Option<String>,
+    #[serde(default)]
+    pub no_resolve: bool,
 }
 
 pub fn is_private_ip(ip: IpAddr) -> bool {
@@ -464,6 +466,7 @@ impl RouteTable {
                     target: rule.target.clone(),
                     matched_rule_index: Some(idx),
                     matched_rule: Some(rule.raw.clone()),
+                    no_resolve: rule.no_resolve,
                 };
             }
         }
@@ -471,6 +474,7 @@ impl RouteTable {
             target: self.default_target.clone(),
             matched_rule_index: None,
             matched_rule: None,
+            no_resolve: false,
         }
     }
 
@@ -494,6 +498,7 @@ impl RouteTable {
                     target: rule.target.clone(),
                     matched_rule_index: Some(idx),
                     matched_rule: Some(rule.raw.clone()),
+                    no_resolve: rule.no_resolve,
                 };
             }
         }
@@ -501,6 +506,7 @@ impl RouteTable {
             target: self.default_target.clone(),
             matched_rule_index: None,
             matched_rule: None,
+            no_resolve: false,
         }
     }
 }

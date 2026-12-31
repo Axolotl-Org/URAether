@@ -427,6 +427,27 @@ fn get_logs(
 }
 
 #[tauri::command]
+fn get_connections(
+    state: State<'_, AppState>,
+    since: Option<u64>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    if let Some(r) = state.router.lock().unwrap().as_ref() {
+        let (connections, seq) = r.connections(since.unwrap_or(0), limit.unwrap_or(500));
+        return Ok(json!({ "connections": connections, "seq": seq }));
+    }
+    Ok(json!({ "connections": [], "seq": 0 }))
+}
+
+#[tauri::command]
+fn clear_connections(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    if let Some(r) = state.router.lock().unwrap().as_ref() {
+        r.clear_connections();
+    }
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
 fn get_rules(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     if let Some(r) = state.router.lock().unwrap().as_ref() {
         let (rules, default_core) = r.rules();
@@ -791,6 +812,8 @@ pub fn run() {
             restart_core,
             select_group,
             get_logs,
+            get_connections,
+            clear_connections,
             get_rules,
             update_rules,
             validate_rule_line,

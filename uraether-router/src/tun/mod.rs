@@ -315,25 +315,25 @@ async fn handle_tun_tcp(
 
     match &decision.target {
         RouteTarget::Reject => {
-            sup.logs.push(
-                "info",
-                "route",
-                format!(
-                    "tun-tcp {display_host}:{} -> REJECT ({})",
-                    dst_addr.port(),
-                    decision.matched_rule.as_deref().unwrap_or("DEFAULT")
-                ),
+            sup.record_connection(
+                "tun-tcp",
+                &display_host,
+                dst_addr.port(),
+                Some(dst_addr.ip()),
+                "REJECT",
+                &decision,
+                None,
             );
         }
         RouteTarget::Direct => {
-            sup.logs.push(
-                "info",
-                "route",
-                format!(
-                    "tun-tcp {display_host}:{} -> DIRECT ({})",
-                    dst_addr.port(),
-                    decision.matched_rule.as_deref().unwrap_or("DEFAULT")
-                ),
+            sup.record_connection(
+                "tun-tcp",
+                &display_host,
+                dst_addr.port(),
+                Some(dst_addr.ip()),
+                "DIRECT",
+                &decision,
+                None,
             );
             let mut remote = match tokio::time::timeout(
                 DIRECT_CONNECT_TIMEOUT,
@@ -351,25 +351,25 @@ async fn handle_tun_tcp(
         }
         RouteTarget::Core(name) => {
             let Some(backend) = sup.resolve_target(name) else {
-                sup.logs.push(
-                    "warn",
-                    "route",
-                    format!(
-                        "tun-tcp {display_host}:{} -> UNAVAILABLE({name})",
-                        dst_addr.port()
-                    ),
+                sup.record_connection(
+                    "tun-tcp",
+                    &display_host,
+                    dst_addr.port(),
+                    Some(dst_addr.ip()),
+                    &format!("UNAVAILABLE({name})"),
+                    &decision,
+                    None,
                 );
                 return;
             };
-            sup.logs.push(
-                "info",
-                "route",
-                format!(
-                    "tun-tcp {display_host}:{} -> {} ({})",
-                    dst_addr.port(),
-                    backend.name,
-                    decision.matched_rule.as_deref().unwrap_or("DEFAULT")
-                ),
+            sup.record_connection(
+                "tun-tcp",
+                &display_host,
+                dst_addr.port(),
+                Some(dst_addr.ip()),
+                &backend.name,
+                &decision,
+                Some(backend.name.as_str()),
             );
             let mut remote = match backend
                 .upstream
@@ -476,25 +476,42 @@ async fn run_tun_udp_loop(
             continue;
         }
 
+        let mut udp_decision: Option<uraether_config::RouteDecision> = None;
+        let mut udp_display_host: Option<String> = None;
         let target_key = if is_managed {
             "DIRECT".to_string()
         } else {
             let hint = dns_cache.lookup(dst_addr.ip());
+            let display_host = hint
+                .clone()
+                .unwrap_or_else(|| dst_addr.ip().to_string());
             let decision = sup.route_table.read().unwrap().decide_with_sniff(
                 RouteHost::Ip(dst_addr.ip()),
                 hint.as_deref(),
                 dst_addr.port(),
             );
-            match decision.target {
-                RouteTarget::Reject => continue,
-                RouteTarget::Direct => "DIRECT".to_string(),
-                RouteTarget::Core(name) => {
-                    match sup.resolve_target(&name) {
-                        Some(b) => b.name,
-                        None => continue,
-                    }
+            let key = match &decision.target {
+                RouteTarget::Reject => {
+                    sup.record_connection(
+                        "tun-udp",
+                        &display_host,
+                        dst_addr.port(),
+                        Some(dst_addr.ip()),
+                        "REJECT",
+                        &decision,
+                        None,
+                    );
+                    continue;
                 }
-            }
+                RouteTarget::Direct => "DIRECT".to_string(),
+                RouteTarget::Core(name) => match sup.resolve_target(name) {
+                    Some(b) => b.name,
+                    None => continue,
+                },
+            };
+            udp_display_host = Some(display_host);
+            udp_decision = Some(decision);
+            key
         };
 
         let session_key = (client_addr, target_key.clone());
@@ -509,6 +526,22 @@ async fn run_tun_udp_loop(
                 }
             }
             continue;
+        }
+
+        if let (Some(ref display_host), Some(ref decision)) = (&udp_display_host, &udp_decision) {
+            sup.record_connection(
+                "tun-udp",
+                display_host,
+                dst_addr.port(),
+                Some(dst_addr.ip()),
+                &target_key,
+                decision,
+                if target_key == "DIRECT" {
+                    None
+                } else {
+                    Some(target_key.as_str())
+                },
+            );
         }
 
         if target_key == "DIRECT" {

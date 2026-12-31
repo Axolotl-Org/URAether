@@ -261,6 +261,21 @@ async fn handle_http(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::io::Resu
             let limit = req.query.get("limit").and_then(|v| v.parse().ok()).unwrap_or(200);
             write_json(&mut sock, "200 OK", json!({ "logs": sup.logs.query(since, limit) })).await;
         }
+        ("GET", "/api/connections") => {
+            let since = req.query.get("since").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let limit = req.query.get("limit").and_then(|v| v.parse().ok()).unwrap_or(500);
+            let (connections, seq) = sup.connections.query(since, limit);
+            write_json(
+                &mut sock,
+                "200 OK",
+                json!({ "connections": connections, "seq": seq }),
+            )
+            .await;
+        }
+        ("POST", "/api/connections/clear") => {
+            sup.connections.clear();
+            write_json(&mut sock, "200 OK", json!({ "ok": true })).await;
+        }
         ("GET", "/api/config") => {
             let yaml = sup.config.read().unwrap().to_yaml_string().unwrap_or_default();
             write_resp(&mut sock, "200 OK", "application/x-yaml; charset=utf-8", yaml.as_bytes()).await;

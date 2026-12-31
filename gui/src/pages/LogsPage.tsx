@@ -67,7 +67,7 @@ export default function LogsPage({ engineRunning }: Props) {
       <div className="page-header">
         <div>
           <h1 className="page-title">实时日志</h1>
-          <p className="page-desc">展示多核心启动、规则命中与代理链路输出</p>
+          <p className="page-desc">展示多核心启动、健康状态与系统运行日志（连接记录见「连接历史」）</p>
         </div>
         <div className="row">
           <select

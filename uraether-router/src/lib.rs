@@ -15,7 +15,9 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use uraether_config::{MultiCoreConfig, RouteHost, RuleParseError};
 
-pub use supervisor::{BinaryPaths, CoreSnapshot, EngineStatus, GroupSnapshot, LogEntry, Supervisor};
+pub use supervisor::{
+    BinaryPaths, ConnectionEntry, CoreSnapshot, EngineStatus, GroupSnapshot, LogEntry, Supervisor,
+};
 
 /// In-process running handle for the URAether outer router (used by the Tauri GUI).
 pub struct RouterHandle {
@@ -151,6 +153,14 @@ impl RouterHandle {
 
     pub fn logs(&self, since: u64, limit: usize) -> Vec<LogEntry> {
         self.sup.logs.query(since, limit)
+    }
+
+    pub fn connections(&self, since: u64, limit: usize) -> (Vec<ConnectionEntry>, u64) {
+        self.sup.connections.query(since, limit)
+    }
+
+    pub fn clear_connections(&self) {
+        self.sup.connections.clear();
     }
 
     pub fn rules(&self) -> (Vec<String>, String) {

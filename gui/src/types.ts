@@ -179,6 +179,20 @@ export interface LogEntry {
   message: string;
 }
 
+export interface ConnectionEntry {
+  id: number;
+  seq: number;
+  ts: string;
+  proto: string;
+  host: string;
+  port: number;
+  ip: string | null;
+  reverse_domain: string | null;
+  dest: string;
+  rule: string;
+  allow_resolve: boolean;
+}
+
 export interface RulePreset {
   id: string;
   name: string;
@@ -211,4 +225,4 @@ export interface UrnetPassphraseLoginResponse {
   by_jwt: string;
 }
 
-export type PageId = "dashboard" | "cores" | "rules" | "logs" | "settings";
+export type PageId = "dashboard" | "cores" | "rules" | "connections" | "logs" | "settings";

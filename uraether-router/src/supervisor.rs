@@ -20,6 +20,7 @@ use crate::upstream::{socks_answers, Upstream};
 use crate::urnetwork::{start_urnetwork, UrNetworkProcess};
 
 const MAX_LOG_ENTRIES: usize = 2000;
+const MAX_CONN_ENTRIES: usize = 2000;
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Default)]
@@ -81,6 +82,105 @@ impl LogHub {
         } else {
             items
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionEntry {
+    pub id: u64,
+    pub seq: u64,
+    pub ts: String,
+    pub proto: String,
+    pub host: String,
+    pub port: u16,
+    pub ip: Option<String>,
+    pub reverse_domain: Option<String>,
+    pub dest: String,
+    pub rule: String,
+    pub allow_resolve: bool,
+}
+
+pub struct ConnectionHub {
+    next_id: AtomicU64,
+    next_seq: AtomicU64,
+    entries: Mutex<VecDeque<ConnectionEntry>>,
+}
+
+impl Default for ConnectionHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConnectionHub {
+    pub fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            next_seq: AtomicU64::new(1),
+            entries: Mutex::new(VecDeque::with_capacity(MAX_CONN_ENTRIES)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push(
+        &self,
+        proto: &str,
+        host: &str,
+        port: u16,
+        ip: Option<String>,
+        reverse_domain: Option<String>,
+        dest: &str,
+        rule: String,
+        allow_resolve: bool,
+    ) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let entry = ConnectionEntry {
+            id,
+            seq,
+            ts: Utc::now().format("%H:%M:%S%.3f").to_string(),
+            proto: proto.to_string(),
+            host: host.to_string(),
+            port,
+            ip,
+            reverse_domain,
+            dest: dest.to_string(),
+            rule,
+            allow_resolve,
+        };
+        let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= MAX_CONN_ENTRIES {
+            guard.pop_front();
+        }
+        guard.push_back(entry);
+        id
+    }
+
+    pub fn set_reverse_domain(&self, id: u64, domain: String) {
+        let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = guard.iter_mut().find(|e| e.id == id) {
+            entry.reverse_domain = Some(domain);
+            entry.seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn query(&self, since_seq: u64, limit: usize) -> (Vec<ConnectionEntry>, u64) {
+        let guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let cap = limit.clamp(1, 1000);
+        let cur_seq = self.next_seq.load(Ordering::Relaxed).saturating_sub(1);
+        let items: Vec<ConnectionEntry> =
+            guard.iter().filter(|e| e.seq > since_seq).cloned().collect();
+        let trimmed = if items.len() > cap {
+            items[items.len() - cap..].to_vec()
+        } else {
+            items
+        };
+        (trimmed, cur_seq)
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        guard.clear();
     }
 }
 
@@ -228,11 +328,14 @@ pub struct Supervisor {
     pub config: RwLock<MultiCoreConfig>,
     pub route_table: RwLock<Arc<RouteTable>>,
     pub dns_cache: Arc<crate::tun::dns::DnsCache>,
+    pub rdns_cache: Arc<crate::tun::dns::ReverseDnsCache>,
+    pub rdns_sem: Arc<tokio::sync::Semaphore>,
     pub cores: RwLock<HashMap<String, Arc<CoreEntry>>>,
     pub core_order: RwLock<Vec<String>>,
     pub groups: RwLock<Vec<ProxyGroup>>,
     pub group_selected: RwLock<HashMap<String, String>>,
     pub logs: Arc<LogHub>,
+    pub connections: Arc<ConnectionHub>,
     pub started_at: Instant,
     pub total_tx: AtomicU64,
     pub total_rx: AtomicU64,
@@ -291,11 +394,14 @@ impl Supervisor {
             config: RwLock::new(config.clone()),
             route_table: RwLock::new(Arc::new(table)),
             dns_cache: Arc::new(crate::tun::dns::DnsCache::new()),
+            rdns_cache: Arc::new(crate::tun::dns::ReverseDnsCache::new()),
+            rdns_sem: Arc::new(tokio::sync::Semaphore::new(16)),
             cores: RwLock::new(core_map),
             core_order: RwLock::new(order),
             groups: RwLock::new(config.groups),
             group_selected: RwLock::new(selected),
             logs,
+            connections: Arc::new(ConnectionHub::new()),
             started_at: Instant::now(),
             total_tx: AtomicU64::new(0),
             total_rx: AtomicU64::new(0),
@@ -340,6 +446,51 @@ impl Supervisor {
 
     pub fn notify_geodata_updated(&self) {
         self.bump_route_generation("GeoData 数据库已更新");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_connection(
+        self: &Arc<Self>,
+        proto: &str,
+        host: &str,
+        port: u16,
+        target_ip: Option<IpAddr>,
+        dest: &str,
+        decision: &uraether_config::RouteDecision,
+        preferred_core: Option<&str>,
+    ) {
+        let allow_resolve = !decision.no_resolve;
+        let rule = decision.matched_rule.as_deref().unwrap_or("DEFAULT").to_string();
+        let ip_str = target_ip.map(|ip| ip.to_string());
+        let needs_rdns = allow_resolve
+            && target_ip.is_some_and(|ip| !uraether_config::rules::is_private_ip(ip))
+            && host.parse::<IpAddr>().is_ok();
+
+        if needs_rdns {
+            let ip = target_ip.unwrap();
+            if let Some(cached) = self.rdns_cache.lookup(ip) {
+                self.connections
+                    .push(proto, host, port, ip_str, cached, dest, rule, allow_resolve);
+                return;
+            }
+            let id = self
+                .connections
+                .push(proto, host, port, ip_str, None, dest, rule, allow_resolve);
+            let sup = Arc::clone(self);
+            let preferred = preferred_core.map(ToString::to_string);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Some(domain) =
+                        crate::tun::dns::reverse_lookup(ip, &sup, preferred.as_deref()).await
+                    {
+                        sup.connections.set_reverse_domain(id, domain);
+                    }
+                });
+            }
+        } else {
+            self.connections
+                .push(proto, host, port, ip_str, None, dest, rule, allow_resolve);
+        }
     }
 
     pub fn outbound_if_index(&self) -> Option<u32> {
