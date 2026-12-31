@@ -234,7 +234,7 @@ export default function CoresPage({
         <div>
           <h1 className="page-title">核心与链路</h1>
           <p className="page-desc">
-            配置 WARP / URNetwork / Psiphon / Tor / 外部代理核心，以及策略组切换
+            由 URAether 外层路由统一托管的上游内核进程与调度策略组
           </p>
         </div>
         <div className="row">
@@ -264,6 +264,13 @@ export default function CoresPage({
                   <div className="row">
                     <strong>{core.name}</strong>
                     <span className="badge purple">{core.kind.toUpperCase()}</span>
+                    <span className="badge">
+                      {core.kind === "urnetwork"
+                        ? "上游 urnetwork-proxy-socks"
+                        : core.kind === "socks5" || core.kind === "http"
+                        ? "外部代理直连"
+                        : "上游 aether"}
+                    </span>
                     {snap && (
                       <span
                         className={`badge ${

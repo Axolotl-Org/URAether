@@ -1,0 +1,101 @@
+param(
+    [switch]$ForceDownloadAether,
+    [switch]$SkipUrNetwork,
+    [switch]$UrNetworkFromSource,
+    [string]$OutputName = "URAether-windows-x64.exe"
+)
+
+$ErrorActionPreference = "Stop"
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$guiDir = Join-Path $repoRoot "gui"
+$tauriDir = Join-Path $guiDir "src-tauri"
+$binDir = Join-Path $repoRoot "bin"
+$distDir = Join-Path $repoRoot "dist"
+
+New-Item -ItemType Directory -Force -Path $binDir, $distDir | Out-Null
+
+# 1. Fetch unmodified upstream CluvexStudio/Aether release binary
+$aetherExe = Join-Path $binDir "aether.exe"
+if ($ForceDownloadAether -or -not (Test-Path $aetherExe)) {
+    Write-Host "[*] Pulling latest upstream CluvexStudio/Aether binary..."
+    & (Join-Path $PSScriptRoot "setup-aether.ps1") -OutDir $binDir
+    if ($LASTEXITCODE -ne 0) { throw "Failed to fetch upstream aether.exe" }
+}
+if (-not (Test-Path $aetherExe)) {
+    throw "Missing $aetherExe"
+}
+
+# 2. Fetch (or build) upstream URNetwork SOCKS5 proxy binary
+$urnetExe = Join-Path $binDir "urnetwork-proxy-socks.exe"
+if (-not $SkipUrNetwork -and -not (Test-Path $urnetExe)) {
+    $setupScript = Join-Path $PSScriptRoot "setup-urnetwork.ps1"
+    if ($UrNetworkFromSource) {
+        Write-Host "[*] Building urnetwork-proxy-socks.exe from source..."
+        & $setupScript -FromSource -OutDir $binDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to build urnetwork-proxy-socks.exe from source" }
+    } else {
+        Write-Host "[*] Fetching urnetwork-proxy-socks.exe from latest release..."
+        try {
+            & $setupScript -OutDir $binDir
+            if ($LASTEXITCODE -ne 0) { throw "Release download failed" }
+        } catch {
+            Write-Warning "Prebuilt download unavailable ($_); falling back to -FromSource..."
+            & $setupScript -FromSource -OutDir $binDir
+            if ($LASTEXITCODE -ne 0) { throw "Failed to build urnetwork-proxy-socks.exe from source" }
+        }
+    }
+}
+
+# 3. Build GUI frontend
+Write-Host "[*] Building GUI frontend..."
+Push-Location $guiDir
+try {
+    if (-not (Test-Path (Join-Path $guiDir "node_modules"))) {
+        npm ci
+        if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+    }
+    npm run build
+    if ($LASTEXITCODE -ne 0) { throw "GUI frontend build failed" }
+} finally {
+    Pop-Location
+}
+
+# 4. Build standalone single-file Tauri executable with embedded upstream binaries
+Write-Host "[*] Building single-file URAether GUI with bundled upstream binaries..."
+$env:URAETHER_EMBED_BINS = "1"
+$env:URAETHER_BUNDLE_AETHER = $aetherExe
+if (Test-Path $urnetExe) {
+    $env:URAETHER_BUNDLE_URNETWORK = $urnetExe
+    Write-Host "[*] Embedding upstream aether.exe + urnetwork-proxy-socks.exe"
+} else {
+    Remove-Item Env:URAETHER_BUNDLE_URNETWORK -ErrorAction SilentlyContinue
+    Write-Warning "urnetwork-proxy-socks.exe not found; embedding aether.exe only"
+}
+
+Push-Location $tauriDir
+try {
+    cargo build --release --features tauri/custom-protocol
+    if ($LASTEXITCODE -ne 0) { throw "Single-file GUI release build failed" }
+} finally {
+    Pop-Location
+    Remove-Item Env:URAETHER_EMBED_BINS -ErrorAction SilentlyContinue
+    Remove-Item Env:URAETHER_BUNDLE_AETHER -ErrorAction SilentlyContinue
+    Remove-Item Env:URAETHER_BUNDLE_URNETWORK -ErrorAction SilentlyContinue
+}
+
+$builtExe = Join-Path $tauriDir "target\release\uraether-gui.exe"
+if (-not (Test-Path $builtExe)) {
+    throw "Expected output binary not found: $builtExe"
+}
+
+$outExe = Join-Path $distDir $OutputName
+Copy-Item -Force $builtExe $outExe
+$sizeMb = [math]::Round((Get-Item $outExe).Length / 1MB, 2)
+$hash = (Get-FileHash -Algorithm SHA256 $outExe).Hash.ToLower()
+$shaFile = "$outExe.sha256"
+"$hash  $OutputName" | Set-Content -Path $shaFile -Encoding ascii
+
+Write-Host "[+] Single-file executable ready: $outExe ($sizeMb MB)"
+Write-Host "[+] SHA-256: $hash"
+Write-Host "[+] Checksum file: $shaFile"

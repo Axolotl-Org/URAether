@@ -66,7 +66,9 @@ export default function DashboardPage({
       <div className="page-header">
         <div>
           <h1 className="page-title">总览</h1>
-          <p className="page-desc">多核心代理编排器 · Aether + URNetwork + Clash 规则分流</p>
+          <p className="page-desc">
+            外层 Clash 规则路由 · 统一调度上游 Aether 与 URNetwork 独立内核
+          </p>
         </div>
         <div className="row">
           <button
@@ -84,7 +86,7 @@ export default function DashboardPage({
         <div className="notice error row">
           <AlertTriangle size={16} />
           <span>
-            未检测到 <code>aether.exe</code> 可执行文件。请先编译 Aether 核心，或在
+            未检测到上游 <code>aether.exe</code>。可运行 <code>scripts\setup-aether.ps1</code> 自动拉取，或在
             <button
               className="btn btn-sm"
               style={{ marginLeft: 8 }}
@@ -101,7 +103,7 @@ export default function DashboardPage({
         <div className="notice row">
           <AlertTriangle size={16} />
           <span>
-            已启用 URNetwork 核心，但未找到 <code>urnetwork-proxy-socks.exe</code>。若使用本地已有代理可填写
+            已启用 URNetwork 核心，但未找到上游 <code>urnetwork-proxy-socks.exe</code>。若使用本地已有代理可填写
             endpoint；否则请运行 <code>scripts\setup-urnetwork.ps1</code>。
           </span>
         </div>
@@ -143,8 +145,61 @@ export default function DashboardPage({
             onClick={onToggleEngine}
           >
             {status.running ? <Square size={16} /> : <Play size={16} />}
-            <span>{busy ? "处理中..." : status.running ? "停止引擎" : "启动 URAether"}</span>
+            <span>{busy ? "处理中..." : status.running ? "停止外层路由" : "启动外层路由"}</span>
           </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="between" style={{ marginBottom: 12 }}>
+          <h3 style={{ margin: 0, fontSize: 15 }}>外层路由拓扑</h3>
+          <span className="badge accent">
+            {config?.sniff ? "SNI / Host 嗅探已开启" : "仅基于目标地址路由"}
+          </span>
+        </div>
+        <div className="topology-flow">
+          <div className="topology-node">
+            <div className="topology-node-title">本机应用流量</div>
+            <div className="topology-node-sub mono">
+              SOCKS5 {socksAddr}
+              <br />
+              HTTP {httpAddr}
+            </div>
+          </div>
+          <div className="topology-arrow">→</div>
+          <div className="topology-node router">
+            <div className="topology-node-title">URAether 外层路由</div>
+            <div className="topology-node-sub">
+              {status.rules_count} 条 Clash 规则 · 默认 {config?.default_core || "DIRECT"}
+              <br />
+              进程内调度 · 规则热重载
+            </div>
+          </div>
+          <div className="topology-arrow">→</div>
+          <div className="topology-node">
+            <div className="topology-node-title">下游内核与出口</div>
+            <div className="topology-targets">
+              {cores
+                .filter((c) => c.enabled)
+                .map((c) => (
+                  <span
+                    key={c.name}
+                    className={`topology-pill ${
+                      c.status === "running"
+                        ? "running"
+                        : c.status === "error"
+                        ? "error"
+                        : ""
+                    }`}
+                  >
+                    <span className="dot" />
+                    {c.name}
+                  </span>
+                ))}
+              <span className="topology-pill direct">DIRECT</span>
+              <span className="topology-pill reject">REJECT</span>
+            </div>
+          </div>
         </div>
       </div>
 

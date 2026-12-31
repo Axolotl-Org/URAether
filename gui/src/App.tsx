@@ -112,10 +112,10 @@ export default function App() {
     try {
       if (status.running) {
         await api.stopEngine();
-        notify("URAether 引擎已停止");
+        notify("URAether 外层路由已停止");
       } else {
         await api.startEngine();
-        notify("URAether 多核心引擎已启动");
+        notify("URAether 外层路由已启动");
       }
       await refreshAll();
     } catch (err) {
@@ -167,7 +167,7 @@ export default function App() {
           <div className="brand-mark">A</div>
           <div>
             <div className="brand-title">URAether</div>
-            <div className="brand-sub">多核心反审查代理</div>
+            <div className="brand-sub">外层多核心路由</div>
           </div>
         </div>
 

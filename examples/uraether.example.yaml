@@ -1,6 +1,6 @@
-# URAether 多核心与 Clash 风格分流配置示例
-# 启动方式: aether --multi-config examples/uraether.example.yaml
-# 校验方式: aether --check-config examples/uraether.example.yaml
+# URAether 外层路由与 Clash 风格分流配置示例
+# CLI 启动方式: uraether --config examples/uraether.example.yaml
+# CLI 校验方式: uraether --check-config examples/uraether.example.yaml
 
 listen:
   socks: "127.0.0.1:1819"
@@ -22,7 +22,7 @@ cores:
     kind: "urnetwork"
     enabled: false
     urnetwork:
-      # 推荐使用 auth_code / jwt / user_auth+password，或者填入已启动的 endpoint
+      # 推荐使用 GUI 内的「Passphrase 注册/登录」自动获取 jwt，或填写已有 endpoint
       country: "United States"
       # endpoint: "socks5://127.0.0.1:9999"
 

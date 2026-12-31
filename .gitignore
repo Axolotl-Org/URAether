@@ -38,8 +38,10 @@ bin/
 
 # GUI and build artifacts
 node_modules/
+dist/
 gui/dist/
 gui/src-tauri/gen/
+gui/src-tauri/bundled/
 
 # Local runtime state & logs
 uraether.yaml

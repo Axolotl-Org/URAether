@@ -69,7 +69,7 @@ export default function SettingsPage({
       </div>
 
       <div className="card">
-        <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>网络监听与默认策略</h3>
+        <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>外层路由监听端口与默认策略</h3>
         <div className="grid-3" style={{ marginBottom: 12 }}>
           <div className="field">
             <label>SOCKS5 监听地址</label>
@@ -136,7 +136,7 @@ export default function SettingsPage({
       </div>
 
       <div className="card">
-        <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>二进制路径</h3>
+        <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>上游内核二进制路径（自动拉取或单文件内置解压）</h3>
         <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 10 }}>
           配置文件路径：<span className="mono">{bootstrap.config_path}</span>
         </div>
