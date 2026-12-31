@@ -457,7 +457,7 @@ export default function RulesPage({
           />
         </div>
       ) : (
-        <div className="card" style={{ padding: 0, overflow: "hidden" }}>
+        <div className="card" style={{ padding: 0, flexShrink: 0 }}>
           <div
             className="row"
             style={{
