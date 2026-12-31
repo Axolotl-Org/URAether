@@ -328,6 +328,16 @@ export default function App() {
                 notify(String(err), true);
               }
             }}
+            onRotateCore={async (name) => {
+              try {
+                const res = await api.rotateCore(name);
+                if (res.ok) notify(res.message || `已触发核心 ${name} 节点切换`);
+                else notify(res.error || "切换节点失败", true);
+                await pollRuntime();
+              } catch (err) {
+                notify(String(err), true);
+              }
+            }}
             onSelectGroup={async (group, member) => {
               try {
                 const res = await api.selectGroup(group, member);

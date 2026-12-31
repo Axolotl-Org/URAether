@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Copy, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Copy, Pencil, Plus, RefreshCw, Shuffle, Trash2 } from "lucide-react";
 import { api, formatBytes } from "../api";
 import type {
   CoreKind,
@@ -18,6 +18,7 @@ interface Props {
   engineRunning: boolean;
   onSaveConfig: (next: MultiCoreConfig) => Promise<void>;
   onRestartCore: (name: string) => void;
+  onRotateCore: (name: string) => void;
   onSelectGroup: (group: string, member: string) => void;
   notify: (msg: string, error?: boolean) => void;
 }
@@ -52,7 +53,7 @@ function emptyCore(): CoreProfile {
     transport: "h3",
     ip_version: "v4",
     scan: "turbo",
-    urnetwork: { country: "United States" },
+    urnetwork: {},
     psiphon: { mode: "auto" },
   };
 }
@@ -64,6 +65,7 @@ export default function CoresPage({
   engineRunning,
   onSaveConfig,
   onRestartCore,
+  onRotateCore,
   onSelectGroup,
   notify,
 }: Props) {
@@ -299,8 +301,52 @@ export default function CoresPage({
                 <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 10 }}>
                   {core.kind === "urnetwork" && (
                     <>
-                      出口: {core.urnetwork?.country || "自动"}
+                      出口:{" "}
+                      {core.urnetwork?.provider_id
+                        ? `Provider ${core.urnetwork.provider_id.slice(-8)}`
+                        : core.urnetwork?.city ||
+                          core.urnetwork?.country ||
+                          core.urnetwork?.region ||
+                          "全球自动 (不限国家)"}
                       {core.urnetwork?.endpoint ? ` · Endpoint ${core.urnetwork.endpoint}` : ""}
+                      {snap?.urnetwork_pool && (
+                        <div style={{ marginTop: 4, display: "flex", flexDirection: "column", gap: 4 }}>
+                          <div>
+                            {snap.urnetwork_pool.active_node
+                              ? `当前节点: ${snap.urnetwork_pool.active_node}${
+                                  snap.urnetwork_pool.active_rtt_ms != null
+                                    ? ` · ${snap.urnetwork_pool.active_rtt_ms}ms`
+                                    : ""
+                                }`
+                              : "当前节点: 初始化中"}
+                            {` · 在线 ${snap.urnetwork_pool.healthy_workers}/${snap.urnetwork_pool.total_workers} · 候选池 ${snap.urnetwork_pool.candidate_count} 节点`}
+                          </div>
+                          {snap.urnetwork_pool.workers.length > 0 && (
+                            <div className="row" style={{ flexWrap: "wrap", gap: 4 }}>
+                              {snap.urnetwork_pool.workers.map((w) => (
+                                <span
+                                  key={w.id}
+                                  className={`badge ${
+                                    w.active
+                                      ? w.healthy
+                                        ? "success"
+                                        : "warning"
+                                      : w.healthy
+                                      ? "accent"
+                                      : "danger"
+                                  }`}
+                                  style={{ fontSize: 11 }}
+                                  title={`端口 ${w.port} · 连续失败 ${w.consecutive_failures}`}
+                                >
+                                  {w.active ? "● " : ""}
+                                  {w.label}
+                                  {w.rtt_ms != null ? ` ${w.rtt_ms}ms` : ""}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </>
                   )}
                   {(core.kind === "masque" ||
@@ -333,6 +379,16 @@ export default function CoresPage({
                   <button className="btn btn-sm" onClick={() => openEditCore(core, idx)}>
                     <Pencil size={13} /> 编辑
                   </button>
+                  {core.kind === "urnetwork" && (
+                    <button
+                      className="btn btn-sm"
+                      disabled={!engineRunning || !core.enabled}
+                      onClick={() => onRotateCore(core.name)}
+                      title="立即切换至下一个健康备选节点"
+                    >
+                      <Shuffle size={13} /> 切换节点
+                    </button>
+                  )}
                   <button
                     className="btn btn-sm"
                     disabled={!engineRunning || !core.enabled}
@@ -689,10 +745,10 @@ export default function CoresPage({
 
                 <div className="grid-2">
                   <div className="field">
-                    <label>出口国家 (Country)</label>
+                    <label>出口国家 (Country，留空 = 全球自动)</label>
                     <input
                       className="input"
-                      placeholder="United States"
+                      placeholder="留空 = 全球自动（推荐，自动发现十几个候选节点）"
                       value={editingCore.urnetwork?.country || ""}
                       onChange={(e) =>
                         setEditingCore({
@@ -741,6 +797,123 @@ export default function CoresPage({
                           urnetwork: { ...editingCore.urnetwork, provider_id: e.target.value },
                         })
                       }
+                    />
+                  </div>
+                </div>
+                <div
+                  className="card"
+                  style={{
+                    padding: 12,
+                    boxShadow: "none",
+                    background: "var(--bg-elevated)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>节点池与保活轮换</div>
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>候选节点数（4-32）</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={4}
+                        max={32}
+                        placeholder="16"
+                        value={editingCore.urnetwork?.pool_size ?? ""}
+                        onChange={(e) =>
+                          setEditingCore({
+                            ...editingCore,
+                            urnetwork: {
+                              ...editingCore.urnetwork,
+                              pool_size: e.target.value ? Number(e.target.value) : null,
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label>并发保活节点数（1-6）</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={1}
+                        max={6}
+                        placeholder="3"
+                        value={editingCore.urnetwork?.active_workers ?? ""}
+                        onChange={(e) =>
+                          setEditingCore({
+                            ...editingCore,
+                            urnetwork: {
+                              ...editingCore.urnetwork,
+                              active_workers: e.target.value ? Number(e.target.value) : null,
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className="grid-2">
+                    <div className="field">
+                      <label>保活测速间隔（秒，10-300）</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={10}
+                        max={300}
+                        placeholder="25"
+                        value={editingCore.urnetwork?.probe_interval_secs ?? ""}
+                        onChange={(e) =>
+                          setEditingCore({
+                            ...editingCore,
+                            urnetwork: {
+                              ...editingCore.urnetwork,
+                              probe_interval_secs: e.target.value ? Number(e.target.value) : null,
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label>定时轮换间隔（秒，0 = 仅故障切换）</label>
+                      <input
+                        className="input"
+                        type="number"
+                        min={0}
+                        placeholder="0"
+                        value={editingCore.urnetwork?.rotate_interval_secs ?? ""}
+                        onChange={(e) =>
+                          setEditingCore({
+                            ...editingCore,
+                            urnetwork: {
+                              ...editingCore.urnetwork,
+                              rotate_interval_secs: e.target.value ? Number(e.target.value) : null,
+                            },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label>排除国家（可选，逗号分隔名称或 ISO 代码）</label>
+                    <input
+                      className="input"
+                      placeholder="例如 China, Russia, RU"
+                      value={(editingCore.urnetwork?.exclude_countries || []).join(", ")}
+                      onChange={(e) => {
+                        const list = e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        setEditingCore({
+                          ...editingCore,
+                          urnetwork: {
+                            ...editingCore.urnetwork,
+                            exclude_countries: list.length > 0 ? list : null,
+                          },
+                        });
+                      }}
                     />
                   </div>
                 </div>

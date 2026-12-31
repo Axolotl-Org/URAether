@@ -25,6 +25,32 @@ export interface UrNetworkOptions {
   socks_user?: string | null;
   socks_password?: string | null;
   ready_secs?: number | null;
+  pool_size?: number | null;
+  active_workers?: number | null;
+  probe_interval_secs?: number | null;
+  rotate_interval_secs?: number | null;
+  probe_url?: string | null;
+  exclude_countries?: string[] | null;
+}
+
+export interface UrWorkerSnapshot {
+  id: string;
+  label: string;
+  healthy: boolean;
+  active: boolean;
+  rtt_ms: number | null;
+  consecutive_failures: number;
+  port: number;
+}
+
+export interface UrPoolSnapshot {
+  mode: "global" | "location" | "pinned" | "endpoint" | string;
+  active_node: string | null;
+  active_rtt_ms: number | null;
+  healthy_workers: number;
+  total_workers: number;
+  candidate_count: number;
+  workers: UrWorkerSnapshot[];
 }
 
 export interface PsiphonOptions {
@@ -161,6 +187,7 @@ export interface CoreSnapshot {
   active_conns: number;
   restarts: number;
   last_error: string | null;
+  urnetwork_pool?: UrPoolSnapshot | null;
 }
 
 export interface GroupSnapshot {

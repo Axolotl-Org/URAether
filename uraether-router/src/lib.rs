@@ -18,6 +18,7 @@ use uraether_config::{MultiCoreConfig, RouteHost, RuleParseError};
 pub use supervisor::{
     BinaryPaths, ConnectionEntry, CoreSnapshot, EngineStatus, GroupSnapshot, LogEntry, Supervisor,
 };
+pub use urnetwork::{UrPoolSnapshot, UrWorkerSnapshot};
 
 /// In-process running handle for the URAether outer router (used by the Tauri GUI).
 pub struct RouterHandle {
@@ -204,6 +205,10 @@ impl RouterHandle {
 
     pub async fn restart_core(&self, name: &str) -> Result<(), String> {
         self.sup.restart_core(name).await
+    }
+
+    pub fn rotate_core(&self, name: &str) -> Result<String, String> {
+        self.sup.rotate_core(name)
     }
 
     pub fn select_group(&self, group: &str, member: &str) -> Result<(), String> {
@@ -585,5 +590,132 @@ mod tests {
         t_socks.abort();
         mock_proxy.abort();
         echo_t.abort();
+    }
+
+    #[tokio::test]
+    async fn sole_enabled_core_auto_routes_other_core_rules() {
+        let (addr_warp, mock_warp) = spawn_tagged_mock_socks("WARP-ONLY").await;
+        let tmp_cfg = std::env::temp_dir().join(format!(
+            "uraether-sole-warp-test-{}.yaml",
+            std::process::id()
+        ));
+
+        let mut cfg = MultiCoreConfig::default_template();
+        cfg.cores[0].enabled = true; // WARP
+        cfg.cores[1].enabled = false; // UR-US
+        cfg.rules = vec![
+            "DOMAIN-SUFFIX,ai.test,UR-US".to_string(),
+            "DOMAIN-SUFFIX,blocked.test,REJECT".to_string(),
+            "GEOIP,PRIVATE,DIRECT".to_string(),
+            "MATCH,WARP".to_string(),
+        ];
+
+        let sup = Supervisor::new(tmp_cfg.clone(), cfg, BinaryPaths::default());
+        sup.cores
+            .read()
+            .unwrap()
+            .get("WARP")
+            .unwrap()
+            .upstream
+            .write()
+            .unwrap()
+            .replace(Upstream::parse(&format!("socks5://{addr_warp}")).unwrap());
+
+        assert_eq!(
+            sup.resolve_target("UR-US").map(|b| b.name),
+            Some("WARP".to_string())
+        );
+        assert_eq!(
+            sup.resolve_target("WARP").map(|b| b.name),
+            Some("WARP".to_string())
+        );
+        assert_eq!(
+            sup.resolve_target("AUTO").map(|b| b.name),
+            Some("WARP".to_string())
+        );
+
+        let socks_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks_addr = socks_l.local_addr().unwrap();
+        let t_socks = tokio::spawn(router::serve_socks(socks_l, Arc::clone(&sup)));
+
+        assert_eq!(
+            socks_domain_get_tag(socks_addr, "chat.ai.test", 443)
+                .await
+                .unwrap(),
+            "WARP-ONLY"
+        );
+        assert!(socks_domain_get_tag(socks_addr, "x.blocked.test", 443)
+            .await
+            .unwrap_err()
+            .contains("rejected:2"));
+
+        let _ = std::fs::remove_file(&tmp_cfg);
+        t_socks.abort();
+        mock_warp.abort();
+    }
+
+    #[tokio::test]
+    async fn sole_enabled_ur_us_auto_routes_warp_and_two_enabled_stay_separate() {
+        let (addr_warp, mock_warp) = spawn_tagged_mock_socks("WARP").await;
+        let (addr_ur, mock_ur) = spawn_tagged_mock_socks("UR-US").await;
+        let tmp_cfg = std::env::temp_dir().join(format!(
+            "uraether-sole-ur-test-{}.yaml",
+            std::process::id()
+        ));
+
+        // Case 1: Only UR-US enabled -> WARP rules route to UR-US.
+        let mut cfg1 = MultiCoreConfig::default_template();
+        cfg1.cores[0].enabled = false; // WARP
+        cfg1.cores[1].enabled = true; // UR-US
+        let sup1 = Supervisor::new(tmp_cfg.clone(), cfg1, BinaryPaths::default());
+        sup1.cores
+            .read()
+            .unwrap()
+            .get("UR-US")
+            .unwrap()
+            .upstream
+            .write()
+            .unwrap()
+            .replace(Upstream::parse(&format!("socks5://{addr_ur}")).unwrap());
+        assert_eq!(
+            sup1.resolve_target("WARP").map(|b| b.name),
+            Some("UR-US".to_string())
+        );
+
+        // Case 2: Both enabled -> strict routing to each core.
+        let mut cfg2 = MultiCoreConfig::default_template();
+        cfg2.cores[0].enabled = true;
+        cfg2.cores[1].enabled = true;
+        let sup2 = Supervisor::new(tmp_cfg.clone(), cfg2, BinaryPaths::default());
+        sup2.cores
+            .read()
+            .unwrap()
+            .get("WARP")
+            .unwrap()
+            .upstream
+            .write()
+            .unwrap()
+            .replace(Upstream::parse(&format!("socks5://{addr_warp}")).unwrap());
+        sup2.cores
+            .read()
+            .unwrap()
+            .get("UR-US")
+            .unwrap()
+            .upstream
+            .write()
+            .unwrap()
+            .replace(Upstream::parse(&format!("socks5://{addr_ur}")).unwrap());
+        assert_eq!(
+            sup2.resolve_target("WARP").map(|b| b.name),
+            Some("WARP".to_string())
+        );
+        assert_eq!(
+            sup2.resolve_target("UR-US").map(|b| b.name),
+            Some("UR-US".to_string())
+        );
+
+        let _ = std::fs::remove_file(&tmp_cfg);
+        mock_warp.abort();
+        mock_ur.abort();
     }
 }

@@ -399,6 +399,18 @@ async fn restart_core(state: State<'_, AppState>, name: String) -> Result<serde_
 }
 
 #[tauri::command]
+fn rotate_core(state: State<'_, AppState>, name: String) -> Result<serde_json::Value, String> {
+    let guard = state.router.lock().unwrap();
+    let Some(r) = guard.as_ref() else {
+        return Ok(json!({ "ok": false, "error": "外层路由未启动" }));
+    };
+    match r.rotate_core(&name) {
+        Ok(msg) => Ok(json!({ "ok": true, "core": name, "message": msg })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
+}
+
+#[tauri::command]
 fn select_group(
     state: State<'_, AppState>,
     group: String,
@@ -514,11 +526,37 @@ fn test_rule(
         Err(_) => RouteHost::Domain(trimmed),
     };
     let d = table.decide(route_host, p);
+    let target_name = d.target.display_name().to_string();
+    let resolved_name = match &d.target {
+        uraether_config::RouteTarget::Direct | uraether_config::RouteTarget::Reject => {
+            target_name.clone()
+        }
+        uraether_config::RouteTarget::Core(name) => {
+            let explicit_direct_or_reject = cfg.groups.iter().any(|g| {
+                g.name.eq_ignore_ascii_case(name)
+                    && matches!(g.group_type, uraether_config::GroupType::Select)
+                    && g.proxies.first().is_some_and(|first| {
+                        first.eq_ignore_ascii_case("DIRECT")
+                            || first.eq_ignore_ascii_case("REJECT")
+                    })
+            });
+            if explicit_direct_or_reject {
+                target_name.clone()
+            } else {
+                let mut enabled = cfg.cores.iter().filter(|c| c.enabled);
+                if let (Some(sole), None) = (enabled.next(), enabled.next()) {
+                    sole.name.clone()
+                } else {
+                    target_name.clone()
+                }
+            }
+        }
+    };
     Ok(json!({
         "host": trimmed,
         "port": p,
-        "target": d.target.display_name(),
-        "resolved": d.target.display_name(),
+        "target": target_name,
+        "resolved": resolved_name,
         "matched_rule_index": d.matched_rule_index,
         "matched_rule": d.matched_rule,
     }))
@@ -810,6 +848,7 @@ pub fn run() {
             get_cores,
             get_groups,
             restart_core,
+            rotate_core,
             select_group,
             get_logs,
             get_connections,

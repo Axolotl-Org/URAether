@@ -95,6 +95,18 @@ pub struct UrNetworkOptions {
     pub socks_password: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ready_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_size: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_workers: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_countries: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -253,10 +265,7 @@ impl MultiCoreConfig {
                     config_file: None,
                     url: None,
                     extra_args: vec![],
-                    urnetwork: Some(UrNetworkOptions {
-                        country: Some("United States".to_string()),
-                        ..Default::default()
-                    }),
+                    urnetwork: Some(UrNetworkOptions::default()),
                     psiphon: None,
                 },
             ],
@@ -265,18 +274,7 @@ impl MultiCoreConfig {
                 group_type: GroupType::Fallback,
                 proxies: vec!["WARP".to_string(), "UR-US".to_string()],
             }],
-            rules: vec![
-                "GEOSITE,private,DIRECT".to_string(),
-                "GEOIP,PRIVATE,DIRECT,no-resolve".to_string(),
-                "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve".to_string(),
-                "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve".to_string(),
-                "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve".to_string(),
-                "GEOSITE,cn,DIRECT".to_string(),
-                "GEOIP,CN,DIRECT,no-resolve".to_string(),
-                "DOMAIN-SUFFIX,openai.com,WARP".to_string(),
-                "DOMAIN-SUFFIX,chatgpt.com,WARP".to_string(),
-                "MATCH,WARP".to_string(),
-            ],
+            rules: ai_ur_us_rules(),
         }
     }
 
@@ -436,8 +434,70 @@ pub struct RulePreset {
     pub rules: Vec<String>,
 }
 
+pub fn ai_ur_us_rules() -> Vec<String> {
+    vec![
+        "GEOSITE,private,DIRECT".to_string(),
+        "GEOIP,PRIVATE,DIRECT,no-resolve".to_string(),
+        "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve".to_string(),
+        "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve".to_string(),
+        "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve".to_string(),
+        "GEOSITE,anthropic,UR-US".to_string(),
+        "DOMAIN-SUFFIX,claude.ai,UR-US".to_string(),
+        "DOMAIN-SUFFIX,claude.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,anthropic.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,claudeusercontent.com,UR-US".to_string(),
+        "GEOSITE,openai,UR-US".to_string(),
+        "DOMAIN-SUFFIX,openai.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,chatgpt.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,oaistatic.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,oaiusercontent.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,sora.com,UR-US".to_string(),
+        "GEOSITE,google-gemini,UR-US".to_string(),
+        "DOMAIN-SUFFIX,gemini.google.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,aistudio.google.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,generativelanguage.googleapis.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,makersuite.google.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,deepmind.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,deepmind.google,UR-US".to_string(),
+        "DOMAIN-SUFFIX,notebooklm.google.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,labs.google,UR-US".to_string(),
+        "DOMAIN-SUFFIX,ai.google.dev,UR-US".to_string(),
+        "DOMAIN-SUFFIX,jules.google.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,antigravity.google,UR-US".to_string(),
+        "DOMAIN-SUFFIX,antigravity-pa.googleapis.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,UR-US".to_string(),
+        "DOMAIN-KEYWORD,antigravity,UR-US".to_string(),
+        "GEOSITE,category-ai-!cn,UR-US".to_string(),
+        "DOMAIN-SUFFIX,perplexity.ai,UR-US".to_string(),
+        "DOMAIN-SUFFIX,x.ai,UR-US".to_string(),
+        "DOMAIN-SUFFIX,grok.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,cursor.sh,UR-US".to_string(),
+        "DOMAIN-SUFFIX,cursor.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,copilot.microsoft.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,githubcopilot.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,poe.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,mistral.ai,UR-US".to_string(),
+        "DOMAIN-SUFFIX,groq.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,midjourney.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,huggingface.co,UR-US".to_string(),
+        "DOMAIN-SUFFIX,cohere.com,UR-US".to_string(),
+        "DOMAIN-SUFFIX,together.ai,UR-US".to_string(),
+        "DOMAIN-SUFFIX,openrouter.ai,UR-US".to_string(),
+        "GEOSITE,cn,DIRECT".to_string(),
+        "GEOIP,CN,DIRECT,no-resolve".to_string(),
+        "MATCH,WARP".to_string(),
+    ]
+}
+
 pub fn presets() -> Vec<RulePreset> {
     vec![
+        RulePreset {
+            id: "ai-ur-us".to_string(),
+            name: "AI 专线分流（UR-US，默认）".to_string(),
+            description: "主流 AI 平台（Claude / OpenAI / Gemini / Antigravity / Perplexity / xAI / Cursor 等）统一分流至 UR-US，国内与局域网直连，其余走 WARP".to_string(),
+            rules: ai_ur_us_rules(),
+        },
         RulePreset {
             id: "smart-split".to_string(),
             name: "智能分流（推荐）".to_string(),
@@ -451,64 +511,6 @@ pub fn presets() -> Vec<RulePreset> {
                 "GEOSITE,openai,UR-US".to_string(),
                 "GEOSITE,anthropic,UR-US".to_string(),
                 "GEOSITE,google-gemini,UR-US".to_string(),
-                "GEOSITE,cn,DIRECT".to_string(),
-                "GEOIP,CN,DIRECT,no-resolve".to_string(),
-                "MATCH,WARP".to_string(),
-            ],
-        },
-        RulePreset {
-            id: "ai-ur-us".to_string(),
-            name: "AI 专线分流（UR-US）".to_string(),
-            description: "主流 AI 平台（Claude / OpenAI / Gemini / Antigravity / Perplexity / xAI / Cursor 等）统一分流至 UR-US，国内与局域网直连，其余走 WARP".to_string(),
-            rules: vec![
-                "GEOSITE,private,DIRECT".to_string(),
-                "GEOIP,PRIVATE,DIRECT,no-resolve".to_string(),
-                "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve".to_string(),
-                "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve".to_string(),
-                "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve".to_string(),
-                "GEOSITE,anthropic,UR-US".to_string(),
-                "DOMAIN-SUFFIX,claude.ai,UR-US".to_string(),
-                "DOMAIN-SUFFIX,claude.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,anthropic.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,claudeusercontent.com,UR-US".to_string(),
-                "GEOSITE,openai,UR-US".to_string(),
-                "DOMAIN-SUFFIX,openai.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,chatgpt.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,oaistatic.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,oaiusercontent.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,sora.com,UR-US".to_string(),
-                "GEOSITE,google-gemini,UR-US".to_string(),
-                "DOMAIN-SUFFIX,gemini.google.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,aistudio.google.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,generativelanguage.googleapis.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,makersuite.google.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,deepmind.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,deepmind.google,UR-US".to_string(),
-                "DOMAIN-SUFFIX,notebooklm.google.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,labs.google,UR-US".to_string(),
-                "DOMAIN-SUFFIX,ai.google.dev,UR-US".to_string(),
-                "DOMAIN-SUFFIX,jules.google.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,antigravity.google,UR-US".to_string(),
-                "DOMAIN-SUFFIX,antigravity-pa.googleapis.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,UR-US".to_string(),
-                "DOMAIN-KEYWORD,antigravity,UR-US".to_string(),
-                "GEOSITE,category-ai-!cn,UR-US".to_string(),
-                "DOMAIN-SUFFIX,perplexity.ai,UR-US".to_string(),
-                "DOMAIN-SUFFIX,x.ai,UR-US".to_string(),
-                "DOMAIN-SUFFIX,grok.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,cursor.sh,UR-US".to_string(),
-                "DOMAIN-SUFFIX,cursor.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,copilot.microsoft.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,githubcopilot.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,poe.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,mistral.ai,UR-US".to_string(),
-                "DOMAIN-SUFFIX,groq.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,midjourney.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,huggingface.co,UR-US".to_string(),
-                "DOMAIN-SUFFIX,cohere.com,UR-US".to_string(),
-                "DOMAIN-SUFFIX,together.ai,UR-US".to_string(),
-                "DOMAIN-SUFFIX,openrouter.ai,UR-US".to_string(),
                 "GEOSITE,cn,DIRECT".to_string(),
                 "GEOIP,CN,DIRECT,no-resolve".to_string(),
                 "MATCH,WARP".to_string(),
@@ -563,6 +565,15 @@ pub fn presets() -> Vec<RulePreset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_template_uses_ai_ur_us_rules() {
+        let cfg = MultiCoreConfig::default_template();
+        assert_eq!(cfg.rules, ai_ur_us_rules());
+        let first_preset = presets().into_iter().next().expect("presets empty");
+        assert_eq!(first_preset.id, "ai-ur-us");
+        assert_eq!(first_preset.rules, ai_ur_us_rules());
+    }
 
     #[test]
     fn default_template_roundtrips_yaml() {
@@ -716,5 +727,58 @@ rules:
         let mut bad = MultiCoreConfig::default_template();
         bad.tun.exclude_routes = vec!["999.0.0.0/8".to_string()];
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn urnetwork_pool_options_compat_and_roundtrip() {
+        // Legacy YAML without pool fields should load cleanly with None defaults.
+        let legacy_yaml = r#"
+listen:
+  socks: "127.0.0.1:1819"
+sniff: true
+default_core: "UR-US"
+cores:
+  - name: "UR-US"
+    kind: urnetwork
+    enabled: true
+    urnetwork:
+      country: "United States"
+groups: []
+rules:
+  - "MATCH,UR-US"
+"#;
+        let parsed = MultiCoreConfig::from_yaml_str(legacy_yaml).unwrap();
+        let u = parsed.cores[0].urnetwork.as_ref().unwrap();
+        assert_eq!(u.country.as_deref(), Some("United States"));
+        assert_eq!(u.pool_size, None);
+        assert_eq!(u.active_workers, None);
+        assert_eq!(u.probe_interval_secs, None);
+        assert_eq!(u.rotate_interval_secs, None);
+        assert_eq!(u.probe_url, None);
+        assert_eq!(u.exclude_countries, None);
+
+        // Default template leaves country unset (global auto mode).
+        let tpl = MultiCoreConfig::default_template();
+        let tpl_u = tpl.cores[1].urnetwork.as_ref().unwrap();
+        assert_eq!(tpl_u.country, None);
+        assert_eq!(tpl_u.region, None);
+        assert_eq!(tpl_u.city, None);
+        assert_eq!(tpl_u.provider_id, None);
+
+        // Round-trip with custom pool fields.
+        let mut cfg = MultiCoreConfig::default_template();
+        cfg.cores[1].urnetwork = Some(UrNetworkOptions {
+            jwt: Some("tok".to_string()),
+            pool_size: Some(16),
+            active_workers: Some(3),
+            probe_interval_secs: Some(20),
+            rotate_interval_secs: Some(300),
+            probe_url: Some("http://cp.cloudflare.com/generate_204".to_string()),
+            exclude_countries: Some(vec!["China".to_string(), "RU".to_string()]),
+            ..Default::default()
+        });
+        let yaml = cfg.to_yaml_string().unwrap();
+        let rt = MultiCoreConfig::from_yaml_str(&yaml).unwrap();
+        assert_eq!(rt.cores[1].urnetwork, cfg.cores[1].urnetwork);
     }
 }

@@ -202,6 +202,13 @@ async fn handle_http(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::io::Resu
                 Err(e) => write_json(&mut sock, "400 Bad Request", json!({ "ok": false, "error": e })).await,
             }
         }
+        ("POST", p) if p.starts_with("/api/cores/") && p.ends_with("/rotate") => {
+            let name = percent_decode(p.trim_start_matches("/api/cores/").trim_end_matches("/rotate"));
+            match sup.rotate_core(&name) {
+                Ok(msg) => write_json(&mut sock, "200 OK", json!({ "ok": true, "core": name, "message": msg })).await,
+                Err(e) => write_json(&mut sock, "400 Bad Request", json!({ "ok": false, "error": e })).await,
+            }
+        }
         ("GET", "/api/groups") => {
             write_json(&mut sock, "200 OK", json!({ "groups": sup.snapshots_groups() })).await;
         }

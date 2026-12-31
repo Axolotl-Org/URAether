@@ -17,7 +17,7 @@ use uraether_config::{CoreKind, CoreProfile, GroupType, MultiCoreConfig, ProxyGr
 
 use crate::job::ProcessJob;
 use crate::upstream::{socks_answers, Upstream};
-use crate::urnetwork::{start_urnetwork, UrNetworkProcess};
+use crate::urnetwork::{start_urnetwork, UrNetworkProcess, UrPoolSnapshot, UrTargetSink};
 
 const MAX_LOG_ENTRIES: usize = 2000;
 const MAX_CONN_ENTRIES: usize = 2000;
@@ -267,8 +267,28 @@ pub struct CoreEntry {
     pub upstream: RwLock<Option<Upstream>>,
     pub port: RwLock<Option<u16>>,
     pub last_error: RwLock<Option<String>>,
+    pub urnetwork_pool: RwLock<Option<UrPoolSnapshot>>,
     pub restarts: AtomicU64,
     handle: Mutex<Option<ManagedHandle>>,
+}
+
+impl UrTargetSink for CoreEntry {
+    fn set_active_endpoint(&self, upstream: Upstream, port: u16) {
+        *self.port.write().unwrap() = Some(port);
+        *self.upstream.write().unwrap() = Some(upstream);
+    }
+
+    fn set_status(&self, status: CoreStatus) {
+        *self.status.write().unwrap() = status;
+    }
+
+    fn set_last_error(&self, err: Option<String>) {
+        *self.last_error.write().unwrap() = err;
+    }
+
+    fn set_pool_snapshot(&self, snapshot: UrPoolSnapshot) {
+        *self.urnetwork_pool.write().unwrap() = Some(snapshot);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +304,8 @@ pub struct CoreSnapshot {
     pub active_conns: u64,
     pub restarts: u64,
     pub last_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urnetwork_pool: Option<UrPoolSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -322,6 +344,12 @@ pub struct ResolvedBackend {
     pub metrics: Arc<CoreMetrics>,
 }
 
+enum ResolveOutcome {
+    Backend(ResolvedBackend),
+    ExplicitDirectOrReject,
+    Unresolved,
+}
+
 pub struct Supervisor {
     pub config_path: PathBuf,
     pub binaries: BinaryPaths,
@@ -352,7 +380,7 @@ pub struct Supervisor {
     tun_op_lock: tokio::sync::Mutex<()>,
     route_gen_tx: tokio::sync::watch::Sender<u64>,
     shutting_down: AtomicBool,
-    job: Option<ProcessJob>,
+    job: Option<Arc<ProcessJob>>,
 }
 
 impl Supervisor {
@@ -371,6 +399,7 @@ impl Supervisor {
                     upstream: RwLock::new(None),
                     port: RwLock::new(None),
                     last_error: RwLock::new(None),
+                    urnetwork_pool: RwLock::new(None),
                     restarts: AtomicU64::new(0),
                     handle: Mutex::new(None),
                 }),
@@ -418,7 +447,7 @@ impl Supervisor {
             tun_op_lock: tokio::sync::Mutex::new(()),
             route_gen_tx,
             shutting_down: AtomicBool::new(false),
-            job: ProcessJob::new(),
+            job: ProcessJob::new().map(Arc::new),
         })
     }
 
@@ -583,6 +612,24 @@ impl Supervisor {
 
     pub async fn start_all(self: &Arc<Self>) {
         let names = self.core_order.read().unwrap().clone();
+        let enabled_names: Vec<String> = {
+            let cores = self.cores.read().unwrap();
+            names
+                .iter()
+                .filter(|n| cores.get(*n).is_some_and(|e| e.profile.enabled))
+                .cloned()
+                .collect()
+        };
+        if self.cores.read().unwrap().len() > 1 && enabled_names.len() == 1 {
+            self.logs.push(
+                "info",
+                "router",
+                format!(
+                    "当前仅启用了核心 {}，其余核心规则将自动路由到该核心",
+                    enabled_names[0]
+                ),
+            );
+        }
         for name in names {
             let entry = self.cores.read().unwrap().get(&name).cloned();
             if let Some(entry) = entry {
@@ -651,12 +698,14 @@ impl Supervisor {
             }
             CoreKind::UrNetwork => {
                 let opts = entry.profile.urnetwork.clone().unwrap_or_default();
+                let sink: Arc<dyn UrTargetSink> = Arc::clone(&entry) as Arc<dyn UrTargetSink>;
                 match start_urnetwork(
                     name,
                     &opts,
                     self.binaries.urnetwork.as_ref(),
                     Arc::clone(&self.logs),
-                    self.job.as_ref(),
+                    self.job.clone(),
+                    sink,
                 )
                 .await
                 {
@@ -696,16 +745,39 @@ impl Supervisor {
         let state_dir = self.state_dir();
         let _ = std::fs::create_dir_all(&state_dir);
         let safe_name = sanitize_name(&entry.profile.name);
-        let cfg_path = entry
+        let default_cfg_path = {
+            #[cfg(windows)]
+            {
+                if crate::tun::is_elevated() {
+                    state_dir.join("elevated").join(format!("{safe_name}.toml"))
+                } else {
+                    state_dir.join(format!("{safe_name}.toml"))
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                state_dir.join(format!("{safe_name}.toml"))
+            }
+        };
+        let requested_cfg_path = entry
             .profile
             .config_file
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| state_dir.join(format!("{safe_name}.toml")));
+            .unwrap_or(default_cfg_path);
+        let cfg_path = prepare_aether_config_path(
+            &requested_cfg_path,
+            &state_dir,
+            &safe_name,
+            &entry.profile.name,
+            &self.logs,
+        );
+        let cfg_dir = cfg_path.parent().unwrap_or(&state_dir);
 
         let mut cmd = Command::new(&bin);
-        cmd.arg("--bind")
+        cmd.current_dir(cfg_dir)
+            .arg("--bind")
             .arg(bind.to_string())
             .arg("--config")
             .arg(&cfg_path)
@@ -856,6 +928,25 @@ impl Supervisor {
         self.start_core(name).await
     }
 
+    pub fn rotate_core(&self, name: &str) -> Result<String, String> {
+        let entry = self
+            .cores
+            .read()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("核心 '{name}' 不存在"))?;
+        let guard = entry.handle.lock().unwrap();
+        match guard.as_ref() {
+            Some(ManagedHandle::UrNetwork(u)) => {
+                u.trigger_rotate()?;
+                Ok(format!("已触发核心 '{name}' 节点切换"))
+            }
+            Some(_) => Err(format!("核心 '{name}' 不支持节点轮换")),
+            None => Err(format!("核心 '{name}' 当前未运行")),
+        }
+    }
+
     pub fn spawn_health_monitor(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let sup = Arc::clone(self);
         tokio::spawn(async move {
@@ -913,6 +1004,18 @@ impl Supervisor {
                         continue;
                     }
 
+                    let is_urnet_pool = entry
+                        .handle
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|h| matches!(h, ManagedHandle::UrNetwork(u) if u.is_pool()));
+                    if is_urnet_pool {
+                        backoff_secs.remove(&name);
+                        next_retry.remove(&name);
+                        continue;
+                    }
+
                     let maybe_port = *entry.port.read().unwrap();
                     if let Some(port) = maybe_port {
                         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
@@ -954,12 +1057,31 @@ impl Supervisor {
     }
 
     pub fn resolve_target(&self, raw_name: &str) -> Option<ResolvedBackend> {
-        self.resolve_target_inner(raw_name, 0)
+        match self.resolve_target_inner(raw_name, 0) {
+            ResolveOutcome::Backend(b) => Some(b),
+            ResolveOutcome::ExplicitDirectOrReject => None,
+            ResolveOutcome::Unresolved => self.sole_enabled_core(),
+        }
     }
 
-    fn resolve_target_inner(&self, raw_name: &str, depth: usize) -> Option<ResolvedBackend> {
-        if depth > 8 {
+    fn sole_enabled_core(&self) -> Option<ResolvedBackend> {
+        let cores = self.cores.read().unwrap();
+        let mut enabled = cores.values().filter(|e| e.profile.enabled);
+        let sole = enabled.next()?;
+        if enabled.next().is_some() {
             return None;
+        }
+        let upstream = sole.upstream.read().unwrap().clone()?;
+        Some(ResolvedBackend {
+            name: sole.profile.name.clone(),
+            upstream,
+            metrics: Arc::clone(&sole.metrics),
+        })
+    }
+
+    fn resolve_target_inner(&self, raw_name: &str, depth: usize) -> ResolveOutcome {
+        if depth > 8 {
+            return ResolveOutcome::Unresolved;
         }
 
         let group_opt = self
@@ -973,34 +1095,41 @@ impl Supervisor {
         if let Some(group) = group_opt {
             match group.group_type {
                 GroupType::Select => {
-                    let chosen = self
+                    let Some(chosen) = self
                         .group_selected
                         .read()
                         .unwrap()
                         .get(&group.name)
                         .cloned()
-                        .or_else(|| group.proxies.first().cloned())?;
+                        .or_else(|| group.proxies.first().cloned())
+                    else {
+                        return ResolveOutcome::Unresolved;
+                    };
                     if chosen.eq_ignore_ascii_case("DIRECT")
                         || chosen.eq_ignore_ascii_case("REJECT")
                     {
-                        return None;
+                        return ResolveOutcome::ExplicitDirectOrReject;
                     }
                     return self.resolve_target_inner(&chosen, depth + 1);
                 }
                 GroupType::Fallback => {
                     for member in &group.proxies {
-                        if let Some(r) = self.resolve_target_inner(member, depth + 1) {
+                        if let ResolveOutcome::Backend(r) =
+                            self.resolve_target_inner(member, depth + 1)
+                        {
                             if self.is_core_healthy(&r.name) {
-                                return Some(r);
+                                return ResolveOutcome::Backend(r);
                             }
                         }
                     }
                     for member in &group.proxies {
-                        if let Some(r) = self.resolve_target_inner(member, depth + 1) {
-                            return Some(r);
+                        if let ResolveOutcome::Backend(r) =
+                            self.resolve_target_inner(member, depth + 1)
+                        {
+                            return ResolveOutcome::Backend(r);
                         }
                     }
-                    return None;
+                    return ResolveOutcome::Unresolved;
                 }
             }
         }
@@ -1011,9 +1140,17 @@ impl Supervisor {
             .unwrap()
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(raw_name))
-            .map(|(_, v)| Arc::clone(v))?;
-        let upstream = entry.upstream.read().unwrap().clone()?;
-        Some(ResolvedBackend {
+            .map(|(_, v)| Arc::clone(v));
+        let Some(entry) = entry else {
+            return ResolveOutcome::Unresolved;
+        };
+        if !entry.profile.enabled {
+            return ResolveOutcome::Unresolved;
+        }
+        let Some(upstream) = entry.upstream.read().unwrap().clone() else {
+            return ResolveOutcome::Unresolved;
+        };
+        ResolveOutcome::Backend(ResolvedBackend {
             name: entry.profile.name.clone(),
             upstream,
             metrics: Arc::clone(&entry.metrics),
@@ -1060,6 +1197,7 @@ impl Supervisor {
             upstream: RwLock::new(Some(upstream)),
             port: RwLock::new(None),
             last_error: RwLock::new(None),
+            urnetwork_pool: RwLock::new(None),
             restarts: AtomicU64::new(0),
             handle: Mutex::new(None),
         });
@@ -1150,6 +1288,7 @@ impl Supervisor {
                     active_conns: e.metrics.active_conns.load(Ordering::Relaxed),
                     restarts: e.restarts.load(Ordering::Relaxed),
                     last_error: e.last_error.read().unwrap().clone(),
+                    urnetwork_pool: e.urnetwork_pool.read().unwrap().clone(),
                 })
             })
             .collect()
@@ -1310,6 +1449,111 @@ fn pick_free_port() -> std::io::Result<u16> {
     Ok(l.local_addr()?.port())
 }
 
+fn aether_config_stem_matches(file_name: &str, stem: &str) -> bool {
+    #[cfg(windows)]
+    let (name_cmp, stem_cmp) = (file_name.to_ascii_lowercase(), stem.to_ascii_lowercase());
+    #[cfg(not(windows))]
+    let (name_cmp, stem_cmp) = (file_name.to_string(), stem.to_string());
+
+    let Some(base) = name_cmp.strip_suffix(".toml") else {
+        return false;
+    };
+    base == stem_cmp
+        || base
+            .strip_prefix(&stem_cmp)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+fn ensure_writable_user_cfg(state_dir: &Path, safe_name: &str) -> PathBuf {
+    let user_dir = state_dir.join("user");
+    if std::fs::create_dir_all(&user_dir).is_ok() {
+        return user_dir.join(format!("{safe_name}.toml"));
+    }
+    let tmp_dir = std::env::temp_dir().join("uraether-state");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    tmp_dir.join(format!("{safe_name}.toml"))
+}
+
+fn prepare_aether_config_path(
+    cfg_path: &Path,
+    state_dir: &Path,
+    safe_name: &str,
+    core_name: &str,
+    logs: &LogHub,
+) -> PathBuf {
+    let parent = match cfg_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(p) => p,
+        None => state_dir,
+    };
+
+    if let Err(err) = std::fs::create_dir_all(parent) {
+        let fallback = ensure_writable_user_cfg(state_dir, safe_name);
+        logs.push(
+            "warn",
+            core_name,
+            format!(
+                "无法创建配置目录 {} ({err})，已改用可写路径 {}",
+                parent.display(),
+                fallback.display()
+            ),
+        );
+        return fallback;
+    }
+
+    let Some(stem) = cfg_path.file_stem().and_then(|s| s.to_str()) else {
+        return cfg_path.to_path_buf();
+    };
+
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return cfg_path.to_path_buf();
+    };
+
+    for dir_entry in entries.flatten() {
+        let path = dir_entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !aether_config_stem_matches(file_name, stem) {
+            continue;
+        }
+
+        if let Err(err) = std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+            if err.kind() == std::io::ErrorKind::PermissionDenied {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        logs.push(
+                            "warn",
+                            core_name,
+                            format!(
+                                "检测到无权访问的旧身份文件 {}（可能由管理员模式创建），已自动清理以便重新注册",
+                                path.display()
+                            ),
+                        );
+                    }
+                    Err(rm_err) => {
+                        let fallback = ensure_writable_user_cfg(state_dir, safe_name);
+                        logs.push(
+                            "warn",
+                            core_name,
+                            format!(
+                                "检测到无权访问的旧身份文件 {} 且无法删除 ({rm_err})，已改用独立配置路径 {}",
+                                path.display(),
+                                fallback.display()
+                            ),
+                        );
+                        return fallback;
+                    }
+                }
+            }
+        }
+    }
+
+    cfg_path.to_path_buf()
+}
+
 fn sanitize_name(name: &str) -> String {
     let out: String = name
         .chars()
@@ -1348,4 +1592,50 @@ where
         }
     })
     .abort_handle()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aether_config_stem_matches_base_and_suffix_files_only() {
+        assert!(aether_config_stem_matches("warp.toml", "warp"));
+        assert!(aether_config_stem_matches("warp-masque.toml", "warp"));
+        assert!(aether_config_stem_matches("warp-masque-lastconn.toml", "warp"));
+        assert!(!aether_config_stem_matches("warp2.toml", "warp"));
+        assert!(!aether_config_stem_matches("other-warp.toml", "warp"));
+        assert!(!aether_config_stem_matches("warp.toml.bak", "warp"));
+        #[cfg(windows)]
+        {
+            assert!(aether_config_stem_matches("WARP-MASQUE.TOML", "warp"));
+        }
+    }
+
+    #[test]
+    fn prepare_aether_config_path_returns_original_when_writable() {
+        let dir = std::env::temp_dir().join(format!(
+            "uraether-cfg-prep-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("warp.toml");
+        let sidecar = dir.join("warp-masque.toml");
+        std::fs::write(&cfg_path, "ok").unwrap();
+        std::fs::write(&sidecar, "ok").unwrap();
+
+        let logs = LogHub::new();
+        let resolved = prepare_aether_config_path(&cfg_path, &dir, "warp", "WARP", &logs);
+        assert_eq!(resolved, cfg_path);
+        assert!(cfg_path.exists());
+        assert!(sidecar.exists());
+        assert!(logs.query(0, 10).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

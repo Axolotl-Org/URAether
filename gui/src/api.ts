@@ -33,6 +33,8 @@ export const api = {
   getGroups: () => invoke<{ groups: GroupSnapshot[] }>("get_groups"),
   restartCore: (name: string) =>
     invoke<{ ok: boolean; error?: string }>("restart_core", { name }),
+  rotateCore: (name: string) =>
+    invoke<{ ok: boolean; message?: string; error?: string }>("rotate_core", { name }),
   selectGroup: (group: string, member: string) =>
     invoke<{ ok: boolean; error?: string }>("select_group", { group, member }),
   getLogs: (since?: number, limit?: number) =>
