@@ -1,6 +1,7 @@
 param(
     [switch]$ForceDownloadAether,
     [switch]$SkipUrNetwork,
+    [switch]$SkipGeoData,
     [switch]$UrNetworkFromSource,
     [string]$OutputName = "URAether-windows-x64.exe"
 )
@@ -47,6 +48,19 @@ if (-not $SkipUrNetwork -and -not (Test-Path $urnetExe)) {
     }
 }
 
+# 2.5 Fetch GeoIP / GeoSite data files (Loyalsoldier/v2ray-rules-dat)
+$geoipDat = Join-Path $binDir "geoip.dat"
+$geositeDat = Join-Path $binDir "geosite.dat"
+if (-not $SkipGeoData -and (-not (Test-Path $geoipDat) -or -not (Test-Path $geositeDat))) {
+    Write-Host "[*] Fetching geoip.dat and geosite.dat..."
+    try {
+        & (Join-Path $PSScriptRoot "setup-geodata.ps1") -OutDir $binDir
+        if ($LASTEXITCODE -ne 0) { throw "GeoData download failed" }
+    } catch {
+        Write-Warning "GeoData download unavailable ($_); continuing with built-in fallback"
+    }
+}
+
 # 3. Build GUI frontend
 Write-Host "[*] Building GUI frontend..."
 Push-Location $guiDir
@@ -72,6 +86,18 @@ if (Test-Path $urnetExe) {
     Remove-Item Env:URAETHER_BUNDLE_URNETWORK -ErrorAction SilentlyContinue
     Write-Warning "urnetwork-proxy-socks.exe not found; embedding aether.exe only"
 }
+if (Test-Path $geoipDat) {
+    $env:URAETHER_BUNDLE_GEOIP = $geoipDat
+    Write-Host "[*] Embedding geoip.dat"
+} else {
+    Remove-Item Env:URAETHER_BUNDLE_GEOIP -ErrorAction SilentlyContinue
+}
+if (Test-Path $geositeDat) {
+    $env:URAETHER_BUNDLE_GEOSITE = $geositeDat
+    Write-Host "[*] Embedding geosite.dat"
+} else {
+    Remove-Item Env:URAETHER_BUNDLE_GEOSITE -ErrorAction SilentlyContinue
+}
 
 Push-Location $tauriDir
 try {
@@ -82,6 +108,8 @@ try {
     Remove-Item Env:URAETHER_EMBED_BINS -ErrorAction SilentlyContinue
     Remove-Item Env:URAETHER_BUNDLE_AETHER -ErrorAction SilentlyContinue
     Remove-Item Env:URAETHER_BUNDLE_URNETWORK -ErrorAction SilentlyContinue
+    Remove-Item Env:URAETHER_BUNDLE_GEOIP -ErrorAction SilentlyContinue
+    Remove-Item Env:URAETHER_BUNDLE_GEOSITE -ErrorAction SilentlyContinue
 }
 
 $builtExe = Join-Path $tauriDir "target\release\uraether-gui.exe"
