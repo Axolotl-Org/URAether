@@ -209,6 +209,11 @@ pub struct EngineStatus {
     pub active_conns: u64,
     pub rules_count: usize,
     pub cores_count: usize,
+    pub tun_active: bool,
+    pub tun_name: Option<String>,
+    pub tun_address: Option<String>,
+    pub tun_error: Option<String>,
+    pub is_elevated: bool,
 }
 
 pub struct ResolvedBackend {
@@ -221,7 +226,8 @@ pub struct Supervisor {
     pub config_path: PathBuf,
     pub binaries: BinaryPaths,
     pub config: RwLock<MultiCoreConfig>,
-    pub route_table: RwLock<RouteTable>,
+    pub route_table: RwLock<Arc<RouteTable>>,
+    pub dns_cache: Arc<crate::tun::dns::DnsCache>,
     pub cores: RwLock<HashMap<String, Arc<CoreEntry>>>,
     pub core_order: RwLock<Vec<String>>,
     pub groups: RwLock<Vec<ProxyGroup>>,
@@ -234,6 +240,14 @@ pub struct Supervisor {
     pub socks_addr: RwLock<Option<SocketAddr>>,
     pub http_addr: RwLock<Option<SocketAddr>>,
     pub api_addr: RwLock<Option<SocketAddr>>,
+    pub outbound_if_index: RwLock<Option<u32>>,
+    pub tun_active: AtomicBool,
+    pub tun_name: RwLock<Option<String>>,
+    pub tun_address: RwLock<Option<String>>,
+    pub tun_error: RwLock<Option<String>>,
+    tun_handle: Mutex<Option<crate::tun::TunHandle>>,
+    tun_op_lock: tokio::sync::Mutex<()>,
+    route_gen_tx: tokio::sync::watch::Sender<u64>,
     shutting_down: AtomicBool,
     job: Option<ProcessJob>,
 }
@@ -267,16 +281,21 @@ impl Supervisor {
             }
         }
 
+        let logs = Arc::new(LogHub::new());
+        init_geodata(&config_path, &config, &logs);
+        let (route_gen_tx, _route_gen_rx) = tokio::sync::watch::channel(0u64);
+
         Arc::new(Self {
             config_path,
             binaries,
             config: RwLock::new(config.clone()),
-            route_table: RwLock::new(table),
+            route_table: RwLock::new(Arc::new(table)),
+            dns_cache: Arc::new(crate::tun::dns::DnsCache::new()),
             cores: RwLock::new(core_map),
             core_order: RwLock::new(order),
             groups: RwLock::new(config.groups),
             group_selected: RwLock::new(selected),
-            logs: Arc::new(LogHub::new()),
+            logs,
             started_at: Instant::now(),
             total_tx: AtomicU64::new(0),
             total_rx: AtomicU64::new(0),
@@ -284,9 +303,90 @@ impl Supervisor {
             socks_addr: RwLock::new(None),
             http_addr: RwLock::new(None),
             api_addr: RwLock::new(None),
+            outbound_if_index: RwLock::new(None),
+            tun_active: AtomicBool::new(false),
+            tun_name: RwLock::new(None),
+            tun_address: RwLock::new(None),
+            tun_error: RwLock::new(None),
+            tun_handle: Mutex::new(None),
+            tun_op_lock: tokio::sync::Mutex::new(()),
+            route_gen_tx,
             shutting_down: AtomicBool::new(false),
             job: ProcessJob::new(),
         })
+    }
+
+    pub fn subscribe_route_gen(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.route_gen_tx.subscribe()
+    }
+
+    pub fn bump_route_generation(&self, reason: &str) {
+        let next = self.route_gen_tx.borrow().wrapping_add(1);
+        let _ = self.route_gen_tx.send(next);
+        self.dns_cache.clear();
+        if self.tun_active.load(Ordering::Relaxed) {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(crate::tun::sysroute::flush_dns_cache);
+            } else {
+                std::thread::spawn(crate::tun::sysroute::flush_dns_cache);
+            }
+        }
+        self.logs.push(
+            "info",
+            "rules",
+            format!("{reason}（已重置现有连接与 DNS 缓存，gen={next}）"),
+        );
+    }
+
+    pub fn notify_geodata_updated(&self) {
+        self.bump_route_generation("GeoData 数据库已更新");
+    }
+
+    pub fn outbound_if_index(&self) -> Option<u32> {
+        *self.outbound_if_index.read().unwrap()
+    }
+
+    pub fn is_managed_pid(&self, pid: u32) -> bool {
+        if pid == std::process::id() {
+            return true;
+        }
+        self.job.as_ref().is_some_and(|j| j.contains_pid(pid))
+    }
+
+    pub async fn set_tun_enabled(self: &Arc<Self>, enable: bool) -> Result<EngineStatus, String> {
+        let _op = self.tun_op_lock.lock().await;
+        if enable {
+            if self.tun_handle.lock().unwrap().is_some() {
+                return Ok(self.snapshot_status());
+            }
+            let tun_cfg = self.config.read().unwrap().tun.clone();
+            match crate::tun::start_tun(tun_cfg, Arc::clone(self)).await {
+                Ok(mut handle) => {
+                    if self.shutting_down.load(Ordering::Relaxed) {
+                        handle.stop();
+                        return Ok(self.snapshot_status());
+                    }
+                    *self.tun_handle.lock().unwrap() = Some(handle);
+                    Ok(self.snapshot_status())
+                }
+                Err(err) => {
+                    self.tun_active.store(false, Ordering::Relaxed);
+                    *self.tun_error.write().unwrap() = Some(err.clone());
+                    self.logs.push("error", "tun", err.clone());
+                    Err(err)
+                }
+            }
+        } else {
+            let existing = self.tun_handle.lock().unwrap().take();
+            if let Some(mut handle) = existing {
+                handle.stop();
+            }
+            self.tun_active.store(false, Ordering::Relaxed);
+            *self.tun_name.write().unwrap() = None;
+            *self.tun_address.write().unwrap() = None;
+            *self.tun_error.write().unwrap() = None;
+            Ok(self.snapshot_status())
+        }
     }
 
     pub fn state_dir(&self) -> PathBuf {
@@ -322,6 +422,11 @@ impl Supervisor {
             active_conns: self.total_active.load(Ordering::Relaxed),
             rules_count,
             cores_count: self.cores.read().unwrap().len(),
+            tun_active: self.tun_active.load(Ordering::Relaxed),
+            tun_name: self.tun_name.read().unwrap().clone(),
+            tun_address: self.tun_address.read().unwrap().clone(),
+            tun_error: self.tun_error.read().unwrap().clone(),
+            is_elevated: crate::tun::is_elevated(),
         }
     }
 
@@ -683,6 +788,11 @@ impl Supervisor {
 
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Relaxed);
+        if let Some(mut handle) = self.tun_handle.lock().unwrap().take() {
+            handle.stop();
+        }
+        *self.tun_name.write().unwrap() = None;
+        *self.tun_address.write().unwrap() = None;
         let cores: Vec<Arc<CoreEntry>> = self.cores.read().unwrap().values().cloned().collect();
         for entry in cores {
             if let Some(mut h) = entry.handle.lock().unwrap().take() {
@@ -824,8 +934,7 @@ impl Supervisor {
             .write()
             .unwrap()
             .insert(key.clone(), member.to_string());
-        self.logs
-            .push("info", "group", format!("策略组 {key} 切换为 {member}"));
+        self.bump_route_generation(&format!("策略组 {key} 切换为 {member}"));
         Ok(())
     }
 
@@ -843,7 +952,7 @@ impl Supervisor {
             return Err(errors);
         }
         let count = table.rules().len();
-        *self.route_table.write().unwrap() = table;
+        *self.route_table.write().unwrap() = Arc::new(table);
         {
             let mut cfg = self.config.write().unwrap();
             cfg.rules = rules;
@@ -854,21 +963,20 @@ impl Supervisor {
                 let _ = std::fs::write(&self.config_path, yaml);
             }
         }
-        self.logs
-            .push("info", "rules", format!("外层路由规则已热重载 ({count} 条)"));
+        self.bump_route_generation(&format!("外层路由规则已热重载 ({count} 条)"));
         Ok(count)
     }
 
     pub fn apply_config(&self, new_cfg: MultiCoreConfig) {
         let (table, _) = new_cfg.route_table();
-        *self.route_table.write().unwrap() = table;
+        init_geodata(&self.config_path, &new_cfg, &self.logs);
+        *self.route_table.write().unwrap() = Arc::new(table);
         *self.groups.write().unwrap() = new_cfg.groups.clone();
         if let Ok(yaml) = new_cfg.to_yaml_string() {
             let _ = std::fs::write(&self.config_path, yaml);
         }
         *self.config.write().unwrap() = new_cfg;
-        self.logs
-            .push("info", "config", "外层路由配置已热更新（新增/修改核心需重启引擎生效）");
+        self.bump_route_generation("外层路由配置已热更新（新增/修改核心需重启引擎生效）");
     }
 
     pub fn snapshots_cores(&self) -> Vec<CoreSnapshot> {
@@ -920,6 +1028,77 @@ impl Supervisor {
                 }
             })
             .collect()
+    }
+}
+
+fn init_geodata(config_path: &Path, config: &MultiCoreConfig, logs: &LogHub) {
+    let mut extra_dirs = Vec::new();
+    if let Some(parent) = config_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            extra_dirs.push(parent.to_path_buf());
+        }
+    }
+    let gd = config.geodata.as_ref();
+    let cur = uraether_config::geodata::geo_status();
+
+    let custom_geoip = gd
+        .and_then(|g| g.geoip_path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if custom_geoip.is_some() || !cur.geoip.loaded {
+        if let Some(path) =
+            uraether_config::geodata::discover_geodata_file(custom_geoip, &extra_dirs, "geoip.dat")
+        {
+            match uraether_config::geodata::load_geoip_file(&path) {
+                Ok(info) => logs.push(
+                    "info",
+                    "geodata",
+                    format!(
+                        "已加载 geoip.dat: {} ({} 条国家/地区)",
+                        path.display(),
+                        info.entries_count
+                    ),
+                ),
+                Err(e) => logs.push("warn", "geodata", format!("加载 geoip.dat 失败: {e}")),
+            }
+        } else if !cur.geoip.loaded {
+            logs.push(
+                "info",
+                "geodata",
+                "未发现 geoip.dat，使用内置轻量 PRIVATE/CN 回退规则",
+            );
+        }
+    }
+
+    let custom_geosite = gd
+        .and_then(|g| g.geosite_path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if custom_geosite.is_some() || !cur.geosite.loaded {
+        if let Some(path) = uraether_config::geodata::discover_geodata_file(
+            custom_geosite,
+            &extra_dirs,
+            "geosite.dat",
+        ) {
+            match uraether_config::geodata::load_geosite_file(&path) {
+                Ok(info) => logs.push(
+                    "info",
+                    "geodata",
+                    format!(
+                        "已加载 geosite.dat: {} ({} 个域名集合)",
+                        path.display(),
+                        info.entries_count
+                    ),
+                ),
+                Err(e) => logs.push("warn", "geodata", format!("加载 geosite.dat 失败: {e}")),
+            }
+        } else if !cur.geosite.loaded {
+            logs.push(
+                "info",
+                "geodata",
+                "未发现 geosite.dat，使用内置轻量 private/cn/ai 回退规则",
+            );
+        }
     }
 }
 

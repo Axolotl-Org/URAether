@@ -140,6 +140,11 @@ struct RuleTestPayload {
     port: Option<u16>,
 }
 
+#[derive(Deserialize)]
+struct TunTogglePayload {
+    enabled: bool,
+}
+
 #[derive(Serialize)]
 struct RuleTestResponse {
     host: String,
@@ -168,6 +173,25 @@ async fn handle_http(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::io::Resu
             )
             .await;
         }
+        ("POST", "/api/tun") => match serde_json::from_slice::<TunTogglePayload>(&req.body) {
+            Ok(payload) => match sup.set_tun_enabled(payload.enabled).await {
+                Ok(status) => {
+                    write_json(&mut sock, "200 OK", json!({ "ok": true, "status": status })).await
+                }
+                Err(e) => {
+                    write_json(&mut sock, "400 Bad Request", json!({ "ok": false, "error": e }))
+                        .await
+                }
+            },
+            Err(e) => {
+                write_json(
+                    &mut sock,
+                    "400 Bad Request",
+                    json!({ "ok": false, "error": e.to_string() }),
+                )
+                .await
+            }
+        },
         ("GET", "/api/cores") => {
             write_json(&mut sock, "200 OK", json!({ "cores": sup.snapshots_cores() })).await;
         }

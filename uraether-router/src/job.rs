@@ -9,8 +9,10 @@ mod imp {
     type Handle = *mut c_void;
     type Bool = i32;
 
+    const JOB_OBJECT_BASIC_PROCESS_ID_LIST: i32 = 3;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: i32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const ERROR_MORE_DATA: u32 = 234;
 
     #[repr(C)]
     #[derive(Default)]
@@ -57,7 +59,15 @@ mod imp {
             info: *mut c_void,
             info_len: u32,
         ) -> Bool;
+        fn QueryInformationJobObject(
+            job: Handle,
+            info_class: i32,
+            info: *mut c_void,
+            info_len: u32,
+            return_len: *mut u32,
+        ) -> Bool;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> Bool;
+        fn GetLastError() -> u32;
         fn CloseHandle(handle: Handle) -> Bool;
     }
 
@@ -98,6 +108,60 @@ mod imp {
                 }
             }
         }
+
+        pub fn contains_pid(&self, pid: u32) -> bool {
+            // Layout of JOBOBJECT_BASIC_PROCESS_ID_LIST:
+            //   u32 NumberOfAssignedProcesses
+            //   u32 NumberOfProcessIdsInList
+            //   usize ProcessIdList[1] (flexible array)
+            // On 64-bit Windows there is no padding before ProcessIdList (4 + 4 = 8).
+            let mut capacity: usize = 64;
+            for _ in 0..6 {
+                let header_bytes = 8usize;
+                let total_bytes = header_bytes + capacity * std::mem::size_of::<usize>();
+                // Allocate as usize slice so alignment matches ULONG_PTR.
+                let words = (total_bytes + std::mem::size_of::<usize>() - 1)
+                    / std::mem::size_of::<usize>();
+                let mut buf = vec![0usize; words];
+                let mut returned: u32 = 0;
+                let ok = unsafe {
+                    QueryInformationJobObject(
+                        self.handle,
+                        JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+                        buf.as_mut_ptr().cast(),
+                        (words * std::mem::size_of::<usize>()) as u32,
+                        &mut returned,
+                    )
+                };
+                if ok != 0 {
+                    let ptr = buf.as_ptr().cast::<u32>();
+                    let assigned = unsafe { *ptr } as usize;
+                    let listed = unsafe { *ptr.add(1) } as usize;
+                    let list_ptr = unsafe { buf.as_ptr().cast::<u8>().add(header_bytes).cast::<usize>() };
+                    let count = listed.min(capacity);
+                    for i in 0..count {
+                        let p = unsafe { std::ptr::read_unaligned(list_ptr.add(i)) };
+                        if p == pid as usize {
+                            return true;
+                        }
+                    }
+                    if assigned <= listed {
+                        return false;
+                    }
+                    capacity = assigned.saturating_add(16);
+                } else {
+                    let err = unsafe { GetLastError() };
+                    if err == ERROR_MORE_DATA {
+                        let ptr = buf.as_ptr().cast::<u32>();
+                        let assigned = unsafe { *ptr } as usize;
+                        capacity = assigned.max(capacity * 2).saturating_add(16);
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            false
+        }
     }
 
     impl Drop for ProcessJob {
@@ -119,6 +183,10 @@ mod imp {
         }
 
         pub fn assign_tokio_child(&self, _child: &tokio::process::Child) {}
+
+        pub fn contains_pid(&self, _pid: u32) -> bool {
+            false
+        }
     }
 }
 

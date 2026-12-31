@@ -9,7 +9,7 @@ const USAGE: &str = "\
 URAether Outer Router — manages upstream Aether & URNetwork binaries with Clash rules.
 
 Usage:
-  uraether --config <path> [--api-bind <addr>] [--aether-bin <path>] [--urnetwork-bin <path>]
+  uraether --config <path> [--tun] [--api-bind <addr>] [--aether-bin <path>] [--urnetwork-bin <path>]
   uraether --check-config <path>
   uraether --help
 ";
@@ -24,6 +24,7 @@ async fn main() -> ExitCode {
     let mut api_override: Option<SocketAddr> = None;
     let mut aether_bin: Option<PathBuf> = None;
     let mut urnetwork_bin: Option<PathBuf> = None;
+    let mut force_tun = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -60,6 +61,9 @@ async fn main() -> ExitCode {
                 i += 1;
                 urnetwork_bin = args.get(i).map(PathBuf::from);
             }
+            "--tun" => {
+                force_tun = true;
+            }
             other => {
                 eprintln!("Error: unknown option '{other}'\n\n{USAGE}");
                 return ExitCode::FAILURE;
@@ -93,13 +97,16 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let cfg = match MultiCoreConfig::from_yaml_str(&text) {
+    let mut cfg = match MultiCoreConfig::from_yaml_str(&text) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Error: {e}");
             return ExitCode::FAILURE;
         }
     };
+    if force_tun {
+        cfg.tun.enabled = true;
+    }
 
     let mut handle = match RouterHandle::start(
         cfg_path,
@@ -120,8 +127,19 @@ async fn main() -> ExitCode {
     };
 
     let status = handle.status();
+    let tun_info = if status.tun_active {
+        format!(
+            "{}({})",
+            status.tun_name.as_deref().unwrap_or("tun"),
+            status.tun_address.as_deref().unwrap_or("")
+        )
+    } else if let Some(err) = status.tun_error.as_deref() {
+        format!("error({err})")
+    } else {
+        "off".to_string()
+    };
     println!(
-        "URAether outer router running (socks={}, http={}, api={})",
+        "URAether outer router running (socks={}, http={}, api={}, tun={tun_info})",
         status.socks_addr.as_deref().unwrap_or("off"),
         status.http_addr.as_deref().unwrap_or("off"),
         status.api_addr.as_deref().unwrap_or("off"),

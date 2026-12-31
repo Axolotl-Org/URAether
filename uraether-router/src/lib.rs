@@ -3,6 +3,7 @@ pub mod job;
 pub mod router;
 pub mod sniff;
 pub mod supervisor;
+pub mod tun;
 pub mod upstream;
 pub mod urnetwork;
 
@@ -115,7 +116,25 @@ impl RouterHandle {
             }));
         }
 
+        if sup.config.read().unwrap().tun.enabled {
+            if let Err(err) = sup.set_tun_enabled(true).await {
+                sup.logs.push(
+                    "warn",
+                    "tun",
+                    format!("自动启动 TUN 模式失败（SOCKS5/HTTP 仍正常运行）: {err}"),
+                );
+            }
+        }
+
         Ok(Self { sup, tasks })
+    }
+
+    pub fn supervisor(&self) -> Arc<Supervisor> {
+        Arc::clone(&self.sup)
+    }
+
+    pub async fn set_tun_enabled(&self, enable: bool) -> Result<EngineStatus, String> {
+        self.sup.set_tun_enabled(enable).await
     }
 
     pub fn status(&self) -> EngineStatus {
@@ -149,6 +168,10 @@ impl RouterHandle {
 
     pub fn apply_config(&self, cfg: MultiCoreConfig) {
         self.sup.apply_config(cfg);
+    }
+
+    pub fn notify_geodata_updated(&self) {
+        self.sup.notify_geodata_updated();
     }
 
     pub fn test_rule(&self, host: &str, port: u16) -> serde_json::Value {
@@ -386,5 +409,171 @@ mod tests {
         mock_b.abort();
         echo_t.abort();
         let _ = Ipv4Addr::LOCALHOST;
+    }
+
+    #[tokio::test]
+    async fn hot_reload_closes_active_tcp_relay_and_clears_dns_cache() {
+        let hold_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hold_addr = hold_l.local_addr().unwrap();
+        let hold_t = tokio::spawn(async move {
+            while let Ok((mut cli, _)) = hold_l.accept().await {
+                tokio::spawn(async move {
+                    let mut g = [0u8; 3];
+                    if cli.read_exact(&mut g).await.is_err() {
+                        return;
+                    }
+                    let _ = cli.write_all(&[0x05, 0x00]).await;
+                    let mut head = [0u8; 4];
+                    if cli.read_exact(&mut head).await.is_err() {
+                        return;
+                    }
+                    if head[3] == 0x03 {
+                        let mut l = [0u8; 1];
+                        if cli.read_exact(&mut l).await.is_err() {
+                            return;
+                        }
+                        let mut b = vec![0u8; l[0] as usize + 2];
+                        if cli.read_exact(&mut b).await.is_err() {
+                            return;
+                        }
+                    } else {
+                        let mut b = [0u8; 6];
+                        if cli.read_exact(&mut b).await.is_err() {
+                            return;
+                        }
+                    }
+                    let _ = cli
+                        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await;
+                    // Keep the upstream connection open until client disconnects.
+                    let mut sink = [0u8; 64];
+                    while let Ok(n) = cli.read(&mut sink).await {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let (addr_b, mock_b) = spawn_tagged_mock_socks("NEW-CORE").await;
+
+        let tmp_cfg = std::env::temp_dir().join(format!("uraether-hotreload-test-{}.yaml", std::process::id()));
+        let cfg = MultiCoreConfig {
+            rules: vec!["DOMAIN-SUFFIX,stream.test,A".to_string(), "MATCH,A".to_string()],
+            ..MultiCoreConfig::default_template()
+        };
+        let sup = Supervisor::new(tmp_cfg.clone(), cfg, BinaryPaths::default());
+        sup.register_mock_core("A", Upstream::parse(&format!("socks5://{hold_addr}")).unwrap());
+        sup.register_mock_core("B", Upstream::parse(&format!("socks5://{addr_b}")).unwrap());
+        sup.dns_cache
+            .insert("1.2.3.4".parse().unwrap(), "cached.test".to_string(), 300);
+        assert_eq!(
+            sup.dns_cache.lookup("1.2.3.4".parse().unwrap()).as_deref(),
+            Some("cached.test")
+        );
+
+        let socks_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks_addr = socks_l.local_addr().unwrap();
+        let t_socks = tokio::spawn(router::serve_socks(socks_l, Arc::clone(&sup)));
+
+        // Open a long-lived connection routed to A.
+        let mut s = TcpStream::connect(socks_addr).await.unwrap();
+        s.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut g = [0u8; 2];
+        s.read_exact(&mut g).await.unwrap();
+        let dom = b"app.stream.test";
+        let mut req = vec![0x05, 0x01, 0x00, 0x03, dom.len() as u8];
+        req.extend_from_slice(dom);
+        req.extend_from_slice(&443u16.to_be_bytes());
+        s.write_all(&req).await.unwrap();
+        let mut rep = [0u8; 10];
+        s.read_exact(&mut rep).await.unwrap();
+        assert_eq!(rep[1], 0x00);
+
+        // Give relay loop a moment to enter select!.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // Hot-reload rules to B.
+        let updated = sup.update_rules(
+            vec!["DOMAIN-SUFFIX,stream.test,B".to_string(), "MATCH,B".to_string()],
+            None,
+        );
+        assert_eq!(updated.unwrap(), 2);
+
+        // DNS cache should be cleared immediately.
+        assert!(sup.dns_cache.lookup("1.2.3.4".parse().unwrap()).is_none());
+
+        // Existing long-lived relay should close promptly (EOF / error).
+        let mut buf = [0u8; 16];
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut buf))
+            .await
+            .expect("relay did not close after hot-reload");
+        assert!(matches!(closed, Ok(0) | Err(_)), "expected EOF/err, got {closed:?}");
+
+        // Next connection must immediately hit the new core B.
+        assert_eq!(
+            socks_domain_get_tag(socks_addr, "app.stream.test", 443)
+                .await
+                .unwrap(),
+            "NEW-CORE"
+        );
+
+        let _ = std::fs::remove_file(&tmp_cfg);
+        t_socks.abort();
+        hold_t.abort();
+        mock_b.abort();
+    }
+
+    #[tokio::test]
+    async fn socks_lazy_resolves_domain_for_ip_cidr_without_no_resolve() {
+        let echo_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo_l.local_addr().unwrap();
+        let echo_t = tokio::spawn(async move {
+            while let Ok((mut s, _)) = echo_l.accept().await {
+                let mut buf = [0u8; 16];
+                if let Ok(n) = s.read(&mut buf).await {
+                    let _ = s.write_all(&buf[..n]).await;
+                }
+            }
+        });
+        let (addr_proxy, mock_proxy) = spawn_tagged_mock_socks("SHOULD-NOT-HIT").await;
+
+        let tmp_cfg = std::env::temp_dir().join(format!("uraether-resolve-test-{}.yaml", std::process::id()));
+        let cfg = MultiCoreConfig {
+            rules: vec![
+                "IP-CIDR,127.0.0.0/8,DIRECT".to_string(),
+                "MATCH,P".to_string(),
+            ],
+            ..MultiCoreConfig::default_template()
+        };
+        let sup = Supervisor::new(tmp_cfg.clone(), cfg, BinaryPaths::default());
+        sup.register_mock_core("P", Upstream::parse(&format!("socks5://{addr_proxy}")).unwrap());
+
+        let socks_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks_addr = socks_l.local_addr().unwrap();
+        let t_socks = tokio::spawn(router::serve_socks(socks_l, Arc::clone(&sup)));
+
+        // Connect using domain "localhost" — without no-resolve, IP-CIDR,127.0.0.0/8 must match DIRECT.
+        let mut s = TcpStream::connect(socks_addr).await.unwrap();
+        s.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut g = [0u8; 2];
+        s.read_exact(&mut g).await.unwrap();
+        let dom = b"localhost";
+        let mut req = vec![0x05, 0x01, 0x00, 0x03, dom.len() as u8];
+        req.extend_from_slice(dom);
+        req.extend_from_slice(&echo_addr.port().to_be_bytes());
+        s.write_all(&req).await.unwrap();
+        let mut rep = [0u8; 10];
+        s.read_exact(&mut rep).await.unwrap();
+        assert_eq!(rep[1], 0x00);
+        s.write_all(b"ok").await.unwrap();
+        let mut got = [0u8; 2];
+        s.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"ok");
+
+        let _ = std::fs::remove_file(&tmp_cfg);
+        t_socks.abort();
+        mock_proxy.abort();
+        echo_t.abort();
     }
 }

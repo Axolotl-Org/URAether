@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use uraether_config::{RouteDecision, RouteHost, RouteTarget};
+use uraether_config::{RouteDecision, RouteHost, RouteTarget, RuleType};
 
 use crate::sniff;
 use crate::supervisor::{CoreMetrics, Supervisor};
@@ -89,11 +89,67 @@ pub async fn serve_http(listener: TcpListener, sup: Arc<Supervisor>) -> std::io:
     }
 }
 
-fn decide_route(sup: &Supervisor, target: &Target, sniffed: Option<&str>, port: u16) -> RouteDecision {
-    sup.route_table
-        .read()
-        .unwrap()
-        .decide_with_sniff(target.as_route_host(), sniffed, port)
+async fn decide_route_async(
+    sup: &Supervisor,
+    target: &Target,
+    sniffed: Option<&str>,
+    port: u16,
+) -> RouteDecision {
+    let table = Arc::clone(&sup.route_table.read().unwrap());
+    let mut resolved_ips: Option<Vec<IpAddr>> = None;
+
+    for (idx, rule) in table.rules().iter().enumerate() {
+        let matched = if rule.rule_type == RuleType::Match {
+            true
+        } else if sniffed.is_some_and(|name| rule.matches(RouteHost::Domain(name), port))
+            || rule.matches(target.as_route_host(), port)
+        {
+            true
+        } else if !rule.no_resolve
+            && matches!(
+                rule.rule_type,
+                RuleType::IpCidr | RuleType::IpCidr6 | RuleType::GeoIp
+            )
+        {
+            if let Target::Domain(domain) = target {
+                if resolved_ips.is_none() {
+                    let ips = tokio::time::timeout(
+                        Duration::from_millis(1500),
+                        tokio::net::lookup_host((domain.as_str(), port)),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|it| it.map(|a| a.ip()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                    resolved_ips = Some(ips);
+                }
+                resolved_ips
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|ip| rule.matches(RouteHost::Ip(*ip), port))
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if matched {
+            return RouteDecision {
+                target: rule.target.clone(),
+                matched_rule_index: Some(idx),
+                matched_rule: Some(rule.raw.clone()),
+            };
+        }
+    }
+
+    RouteDecision {
+        target: table.default_target().clone(),
+        matched_rule_index: None,
+        matched_rule: None,
+    }
 }
 
 fn log_route(sup: &Supervisor, proto: &str, host: &str, port: u16, dest: &str, decision: &RouteDecision) {
@@ -123,7 +179,12 @@ fn direct_target_allowed(client: IpAddr, target: IpAddr) -> bool {
     true
 }
 
-async fn connect_direct(host: &str, port: u16, client: IpAddr) -> std::io::Result<TcpStream> {
+async fn connect_direct(
+    host: &str,
+    port: u16,
+    client: IpAddr,
+    outbound_if: Option<u32>,
+) -> std::io::Result<TcpStream> {
     let mut last_err = None;
     for addr in tokio::net::lookup_host((host, port)).await? {
         if !direct_target_allowed(client, addr.ip()) {
@@ -133,11 +194,8 @@ async fn connect_direct(host: &str, port: u16, client: IpAddr) -> std::io::Resul
             ));
             continue;
         }
-        match TcpStream::connect(addr).await {
-            Ok(s) => {
-                let _ = s.set_nodelay(true);
-                return Ok(s);
-            }
+        match crate::tun::sysroute::connect_tcp_bound(addr, outbound_if).await {
+            Ok(s) => return Ok(s),
             Err(e) => last_err = Some(e),
         }
     }
@@ -256,7 +314,7 @@ async fn handle_socks_client(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::
     }
 
     let display_host = sniffed.clone().unwrap_or_else(|| target.as_string());
-    let decision = decide_route(&sup, &target, sniffed.as_deref(), port);
+    let decision = decide_route_async(&sup, &target, sniffed.as_deref(), port).await;
 
     match &decision.target {
         RouteTarget::Reject => {
@@ -272,7 +330,7 @@ async fn handle_socks_client(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::
             let host = target.as_string();
             let mut remote = match tokio::time::timeout(
                 DIRECT_CONNECT_TIMEOUT,
-                connect_direct(&host, port, client_ip),
+                connect_direct(&host, port, client_ip, sup.outbound_if_index()),
             )
             .await
             {
@@ -455,7 +513,7 @@ async fn handle_http_client(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::i
         Ok(ip) => Target::Ip(ip),
         Err(_) => Target::Domain(req.authority.clone()),
     };
-    let decision = decide_route(&sup, &target, None, req.port);
+    let decision = decide_route_async(&sup, &target, None, req.port).await;
 
     let (mut remote, metrics) = match &decision.target {
         RouteTarget::Reject => {
@@ -470,7 +528,7 @@ async fn handle_http_client(mut sock: TcpStream, sup: Arc<Supervisor>) -> std::i
             let client_ip = sock.peer_addr()?.ip();
             match tokio::time::timeout(
                 DIRECT_CONNECT_TIMEOUT,
-                connect_direct(&req.authority, req.port, client_ip),
+                connect_direct(&req.authority, req.port, client_ip, sup.outbound_if_index()),
             )
             .await
             {
@@ -613,16 +671,23 @@ async fn handle_udp_associate(
     let relay = UdpSocket::bind(SocketAddr::new(bind_ip, 0)).await?;
     reply_bound(&mut sock, relay.local_addr()?).await?;
 
-    let direct_relay = UdpSocket::bind("0.0.0.0:0").await?;
+    let direct_relay = crate::tun::sysroute::bind_udp_bound(true, sup.outbound_if_index())?;
     let mut client: Option<SocketAddr> = None;
     let mut cached_relay: Option<(String, crate::upstream::UdpRelay)> = None;
     let mut cbuf = vec![0u8; 65535];
     let mut dbuf = vec![0u8; 65535];
     let mut ubuf = vec![0u8; 65535];
     let mut ctrl = [0u8; 256];
+    let mut route_gen = sup.subscribe_route_gen();
 
     loop {
         tokio::select! {
+            res = route_gen.changed() => {
+                if res.is_err() {
+                    break;
+                }
+                cached_relay = None;
+            }
             r = relay.recv_from(&mut cbuf) => {
                 let (n, from) = match r { Ok(v) => v, Err(_) => break };
                 let allowed = match client {
@@ -632,7 +697,7 @@ async fn handle_udp_associate(
                 if !allowed { continue; }
                 if client.is_none() { client = Some(from); }
                 let Some((dst, dst_port, payload)) = parse_udp_packet(&cbuf[..n]) else { continue };
-                let decision = decide_route(&sup, &dst, None, dst_port);
+                let decision = decide_route_async(&sup, &dst, None, dst_port).await;
                 match &decision.target {
                     RouteTarget::Reject => continue,
                     RouteTarget::Direct => {
@@ -698,13 +763,26 @@ async fn relay_counted(
     sup: Arc<Supervisor>,
     metrics: Option<Arc<CoreMetrics>>,
 ) {
+    relay_counted_io(client, remote, sup, metrics, true).await;
+}
+
+pub(crate) async fn relay_counted_io<C, R>(
+    client: C,
+    remote: R,
+    sup: Arc<Supervisor>,
+    metrics: Option<Arc<CoreMetrics>>,
+    reset_on_route_change: bool,
+) where
+    C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    R: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     sup.total_active.fetch_add(1, Ordering::Relaxed);
     if let Some(m) = &metrics {
         m.active_conns.fetch_add(1, Ordering::Relaxed);
     }
 
-    let (mut cr, mut cw) = client.into_split();
-    let (mut rr, mut rw) = remote.into_split();
+    let (mut cr, mut cw) = tokio::io::split(client);
+    let (mut rr, mut rw) = tokio::io::split(remote);
 
     let sup_up = Arc::clone(&sup);
     let m_up = metrics.clone();
@@ -748,12 +826,16 @@ async fn relay_counted(
         let _ = cw.shutdown().await;
     };
 
+    let mut route_gen = sup.subscribe_route_gen();
     tokio::pin!(upload);
     tokio::pin!(download);
     let mut up_done = false;
     let mut down_done = false;
     while !(up_done && down_done) {
         tokio::select! {
+            _ = route_gen.changed(), if reset_on_route_change => {
+                break;
+            }
             _ = &mut upload, if !up_done => {
                 up_done = true;
                 if !down_done {
