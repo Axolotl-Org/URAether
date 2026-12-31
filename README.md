@@ -29,9 +29,12 @@
    - 统一监听 SOCKS5（TCP + UDP）与 HTTP/HTTPS 代理，支持 TLS SNI / HTTP Host 嗅探。
    - 托管上游 `aether.exe`（`MASQUE` / `WireGuard` / `Gool` / `MiM` / `Psiphon` / `Tor`）、上游 `urnetwork-proxy-socks.exe` 以及外部 `SOCKS5` / `HTTP` 代理。
    - Windows 下使用 Job Object（`KILL_ON_JOB_CLOSE`）托管子进程，退出零孤儿残留。
-   - 同时支持**嵌入 Tauri GUI 进程内运行**（零本地 HTTP 往返、规则即时热重载）与独立 CLI `uraether.exe`。
+   - 内置纯 Rust **TUN 虚拟网卡模式**（基于 `tun-rs` 内嵌 Wintun 与 `netstack-smoltcp` 用户态协议栈）：支持全系统 TCP/UDP 透明接管、DNS 劫持与 TTL 域名缓存、`0.0.0.0/1` + `128.0.0.0/1` 安全路由覆盖与退出自动恢复，并通过物理网卡绑定（`IP_UNICAST_IF`）与托管子进程 PID 绕过实现双重防路由回环。
+   - 同时支持**嵌入 Tauri GUI 进程内运行**（零本地 HTTP 往返、规则即时热重载）与独立 CLI `uraether.exe`（支持 `--tun` 启动参数及 `POST /api/tun` 控制接口）。
 2. **Clash 风格规则引擎 (`uraether-config/`)**
-   - 支持 `DOMAIN`、`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、`DOMAIN-REGEX`、`IP-CIDR`、`IP-CIDR6`、`DST-PORT`、`GEOIP`（内置 `PRIVATE`/`LAN`/`CN`）、`MATCH`/`FINAL` 与 `no-resolve`。
+   - 支持 `DOMAIN`、`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、`DOMAIN-REGEX`、`IP-CIDR`、`IP-CIDR6`、`DST-PORT`、`GEOIP`、`GEOSITE`、`MATCH`/`FINAL` 与 `no-resolve`。
+   - 内置零依赖纯 Rust Protobuf 解析器，直接支持标准 V2Ray/Clash/Loyalsoldier **`geoip.dat` 与 `geosite.dat`**（支持 `@attr` 属性过滤、IPv4/IPv6 区间合并二分查找、缺失时自动轻量回退）。
+   - 内置 **`AI 专线分流（UR-US）`** 规则模板，将 Claude / OpenAI / ChatGPT / Gemini / Antigravity / Perplexity / xAI / Cursor 等主流 AI 站点统一分流至 `UR-US`。
 3. **Tauri v2 桌面 GUI (`gui/`)**
    - 总览仪表盘：一键启停外层路由、**可视化外层路由拓扑卡片**、SOCKS5/HTTP 复制、流量与连接统计、可选 Windows 系统代理开关（默认关闭，退出自动恢复）。
    - 核心与链路管理：增删改查各下游核心（标注底层驱动为上游 `aether` / `urnetwork-proxy-socks` / 外部直连），内置 **URNetwork Passphrase（seedphrase）一键注册与登录**（自动换取并填入 JWT）。
@@ -51,6 +54,7 @@ URAether/
 ├── scripts/
 │   ├── setup-aether.{ps1,sh}        # 拉取官方 CluvexStudio/Aether 最新 Release
 │   ├── setup-urnetwork.{ps1,sh}     # 拉取或从源码构建 urnetwork-proxy-socks
+│   ├── setup-geodata.{ps1,sh}       # 拉取 Loyalsoldier/v2ray-rules-dat geoip.dat / geosite.dat
 │   └── build-single-exe.ps1         # 打包单文件 URAether-windows-x64.exe
 ├── examples/          # 配置示例 (uraether.example.yaml)
 └── .github/workflows/uraether-ci.yml
@@ -64,11 +68,12 @@ URAether/
 - Node.js 20+
 - Go 1.27+（仅在 `urnetwork-proxy-socks` Release 无 Windows 包、需回退源码构建时使用）
 
-### 1. 拉取上游内核二进制
+### 1. 拉取上游内核二进制与 GeoData 数据库
 
 ```powershell
 .\scripts\setup-aether.ps1
 .\scripts\setup-urnetwork.ps1
+.\scripts\setup-geodata.ps1
 ```
 
 ### 2. 开发运行 GUI

@@ -10,6 +10,28 @@ listen:
 sniff: true
 default_core: "WARP"
 
+# 可选：TUN 虚拟网卡全局接管模式（Windows 下需要管理员权限，内置 Wintun 驱动）
+tun:
+  enabled: false
+  name: "URAether"
+  address: "172.19.0.1/30"
+  mtu: 1500
+  auto_route: true
+  dns_hijack: true
+  dns:
+    - "1.1.1.1"
+    - "8.8.8.8"
+  # exclude_routes:
+  #   - "100.64.0.0/10"
+  # wintun_dll: "bin/wintun.dll"
+
+# 可选：自定义 geoip.dat / geosite.dat 路径与更新源（默认自动从 Loyalsoldier/v2ray-rules-dat 下载/发现）
+# geodata:
+#   geoip_path: "bin/geoip.dat"
+#   geosite_path: "bin/geosite.dat"
+#   geoip_url: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat"
+#   geosite_url: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
+
 cores:
   - name: "WARP"
     kind: "masque"
@@ -48,16 +70,22 @@ groups:
       - "WARP"
 
 rules:
-  - "GEOIP,PRIVATE,DIRECT"
+  - "GEOSITE,private,DIRECT"
+  - "GEOIP,PRIVATE,DIRECT,no-resolve"
   - "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
   - "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
   - "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
+  - "GEOSITE,category-ads-all,REJECT"
   - "DOMAIN-KEYWORD,doubleclick,REJECT"
+  - "GEOSITE,category-ai-!cn,AI"
   - "DOMAIN-SUFFIX,openai.com,AI"
   - "DOMAIN-SUFFIX,chatgpt.com,AI"
   - "DOMAIN-SUFFIX,claude.ai,AI"
   - "DOMAIN-SUFFIX,anthropic.com,AI"
+  - "DOMAIN-SUFFIX,gemini.google.com,AI"
+  - "DOMAIN-SUFFIX,antigravity.google,AI"
   - "DOMAIN-SUFFIX,github.com,WARP"
   - "DOMAIN-SUFFIX,google.com,WARP"
-  - "GEOIP,CN,DIRECT"
+  - "GEOSITE,cn,DIRECT"
+  - "GEOIP,CN,DIRECT,no-resolve"
   - "MATCH,AUTO"
