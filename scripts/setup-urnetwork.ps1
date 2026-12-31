@@ -43,6 +43,10 @@ if ($FromSource) {
 
 Write-Host "[*] Querying latest release of urnetwork/build ..."
 $headers = @{ "User-Agent" = "URAether-setup" }
+$token = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { $env:GITHUB_TOKEN } else { $env:GH_TOKEN }
+if (-not [string]::IsNullOrWhiteSpace($token)) {
+    $headers["Authorization"] = "Bearer $token"
+}
 $release = Invoke-RestMethod -Headers $headers "https://api.github.com/repos/urnetwork/build/releases/latest"
 $asset = $release.assets | Where-Object { $_.name -match "^urnetwork-proxy-socks-.*\.tar\.gz$" } | Select-Object -First 1
 if (-not $asset) {
@@ -79,3 +83,4 @@ try {
 } finally {
     Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
 }
+exit 0

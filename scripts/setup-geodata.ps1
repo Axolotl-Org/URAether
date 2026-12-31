@@ -31,3 +31,4 @@ function Download-Dat([string]$Url, [string]$DestName) {
 
 Download-Dat -Url $GeoIpUrl -DestName "geoip.dat"
 Download-Dat -Url $GeoSiteUrl -DestName "geosite.dat"
+exit 0

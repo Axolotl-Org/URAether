@@ -13,6 +13,10 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $targetBin = Join-Path $OutDir "aether.exe"
 $headers = @{ "User-Agent" = "URAether-setup" }
+$token = if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { $env:GITHUB_TOKEN } else { $env:GH_TOKEN }
+if (-not [string]::IsNullOrWhiteSpace($token)) {
+    $headers["Authorization"] = "Bearer $token"
+}
 $apiUrl = if ($Tag -eq "latest") {
     "https://api.github.com/repos/CluvexStudio/Aether/releases/latest"
 } else {
@@ -46,3 +50,4 @@ try {
 } finally {
     Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
 }
+exit 0

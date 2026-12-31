@@ -3,6 +3,7 @@ param(
     [switch]$SkipUrNetwork,
     [switch]$SkipGeoData,
     [switch]$UrNetworkFromSource,
+    [switch]$NoDownload,
     [string]$OutputName = "URAether-windows-x64.exe"
 )
 
@@ -18,32 +19,39 @@ New-Item -ItemType Directory -Force -Path $binDir, $distDir | Out-Null
 
 # 1. Fetch unmodified upstream CluvexStudio/Aether release binary
 $aetherExe = Join-Path $binDir "aether.exe"
-if ($ForceDownloadAether -or -not (Test-Path $aetherExe)) {
+if (-not $NoDownload -and ($ForceDownloadAether -or -not (Test-Path $aetherExe))) {
     Write-Host "[*] Pulling latest upstream CluvexStudio/Aether binary..."
+    $global:LASTEXITCODE = 0
     & (Join-Path $PSScriptRoot "setup-aether.ps1") -OutDir $binDir
-    if ($LASTEXITCODE -ne 0) { throw "Failed to fetch upstream aether.exe" }
+    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Failed to fetch upstream aether.exe" }
 }
 if (-not (Test-Path $aetherExe)) {
+    if ($NoDownload) {
+        throw "Missing $aetherExe (pre-download it into bin/ before running with -NoDownload)"
+    }
     throw "Missing $aetherExe"
 }
 
 # 2. Fetch (or build) upstream URNetwork SOCKS5 proxy binary
 $urnetExe = Join-Path $binDir "urnetwork-proxy-socks.exe"
-if (-not $SkipUrNetwork -and -not (Test-Path $urnetExe)) {
+if (-not $NoDownload -and -not $SkipUrNetwork -and -not (Test-Path $urnetExe)) {
     $setupScript = Join-Path $PSScriptRoot "setup-urnetwork.ps1"
     if ($UrNetworkFromSource) {
         Write-Host "[*] Building urnetwork-proxy-socks.exe from source..."
+        $global:LASTEXITCODE = 0
         & $setupScript -FromSource -OutDir $binDir
-        if ($LASTEXITCODE -ne 0) { throw "Failed to build urnetwork-proxy-socks.exe from source" }
+        if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Failed to build urnetwork-proxy-socks.exe from source" }
     } else {
         Write-Host "[*] Fetching urnetwork-proxy-socks.exe from latest release..."
         try {
+            $global:LASTEXITCODE = 0
             & $setupScript -OutDir $binDir
-            if ($LASTEXITCODE -ne 0) { throw "Release download failed" }
+            if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Release download failed" }
         } catch {
             Write-Warning "Prebuilt download unavailable ($_); falling back to -FromSource..."
+            $global:LASTEXITCODE = 0
             & $setupScript -FromSource -OutDir $binDir
-            if ($LASTEXITCODE -ne 0) { throw "Failed to build urnetwork-proxy-socks.exe from source" }
+            if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Failed to build urnetwork-proxy-socks.exe from source" }
         }
     }
 }
@@ -51,11 +59,12 @@ if (-not $SkipUrNetwork -and -not (Test-Path $urnetExe)) {
 # 2.5 Fetch GeoIP / GeoSite data files (Loyalsoldier/v2ray-rules-dat)
 $geoipDat = Join-Path $binDir "geoip.dat"
 $geositeDat = Join-Path $binDir "geosite.dat"
-if (-not $SkipGeoData -and (-not (Test-Path $geoipDat) -or -not (Test-Path $geositeDat))) {
+if (-not $NoDownload -and -not $SkipGeoData -and (-not (Test-Path $geoipDat) -or -not (Test-Path $geositeDat))) {
     Write-Host "[*] Fetching geoip.dat and geosite.dat..."
     try {
+        $global:LASTEXITCODE = 0
         & (Join-Path $PSScriptRoot "setup-geodata.ps1") -OutDir $binDir
-        if ($LASTEXITCODE -ne 0) { throw "GeoData download failed" }
+        if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "GeoData download failed" }
     } catch {
         Write-Warning "GeoData download unavailable ($_); continuing with built-in fallback"
     }

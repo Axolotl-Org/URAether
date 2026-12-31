@@ -114,9 +114,105 @@ jobs:
         working-directory: uraether-router
         run: cargo build --release --bin uraether
 
-      - name: Build single-file standalone GUI (fetches upstream Aether + URNetwork)
+      - name: Download upstream Aether binary
         shell: pwsh
-        run: .\scripts\build-single-exe.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          $tmpDir = Join-Path $env:RUNNER_TEMP ("aether-dl-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          try {
+            gh release download --repo CluvexStudio/Aether --pattern "aether-windows-x86_64.zip" --dir $tmpDir
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download aether-windows-x86_64.zip" }
+            $zipPath = Join-Path $tmpDir "aether-windows-x86_64.zip"
+            Expand-Archive -Path $zipPath -DestinationPath $tmpDir -Force
+            $found = Get-ChildItem -Path $tmpDir -Recurse -File -Filter "aether.exe" | Select-Object -First 1
+            if (-not $found) { throw "aether.exe not found inside aether-windows-x86_64.zip" }
+            Copy-Item -Force $found.FullName "bin/aether.exe"
+            if (-not (Test-Path "bin/aether.exe")) { throw "bin/aether.exe missing after copy" }
+            $sizeMb = [math]::Round((Get-Item "bin/aether.exe").Length / 1MB, 2)
+            Write-Host "[+] Downloaded bin/aether.exe ($sizeMb MB)"
+          } finally {
+            Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+          }
+
+      - name: Prepare upstream URNetwork binary
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          $targetBin = "bin/urnetwork-proxy-socks.exe"
+          $tmpDir = Join-Path $env:RUNNER_TEMP ("urnet-dl-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $installed = $false
+          try {
+            gh release download --repo urnetwork/build --pattern "urnetwork-proxy-socks-*.tar.gz" --dir $tmpDir
+            if ($LASTEXITCODE -eq 0) {
+              $archive = Get-ChildItem -Path $tmpDir -File -Filter "urnetwork-proxy-socks-*.tar.gz" | Select-Object -First 1
+              if ($archive) {
+                tar -xzf $archive.FullName -C $tmpDir
+                if ($LASTEXITCODE -eq 0) {
+                  $found = Get-ChildItem -Path $tmpDir -Recurse -File | Where-Object {
+                    $_.Name -match "windows" -and $_.Name -match "amd64" -and $_.Name -match "socks"
+                  } | Select-Object -First 1
+                  if (-not $found) {
+                    $found = Get-ChildItem -Path $tmpDir -Recurse -File -Filter "*.exe" | Select-Object -First 1
+                  }
+                  if ($found) {
+                    Copy-Item -Force $found.FullName $targetBin
+                    $installed = $true
+                  } else {
+                    Write-Warning "No prebuilt Windows executable found in $($archive.Name); falling back to source build."
+                  }
+                } else {
+                  Write-Warning "tar extraction failed for $($archive.Name); falling back to source build."
+                }
+              } else {
+                Write-Warning "No urnetwork-proxy-socks archive downloaded; falling back to source build."
+              }
+            } else {
+              Write-Warning "Failed to download urnetwork-proxy-socks release asset; falling back to source build."
+            }
+          } catch {
+            Write-Warning "Prebuilt URNetwork download failed ($_); falling back to source build."
+          } finally {
+            Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+          }
+          if (-not $installed) {
+            Write-Host "[*] Building urnetwork-proxy-socks.exe from source..."
+            $global:LASTEXITCODE = 0
+            .\scripts\setup-urnetwork.ps1 -FromSource -OutDir bin
+            if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Failed to build urnetwork-proxy-socks.exe from source" }
+          }
+          if (-not (Test-Path $targetBin)) { throw "Missing $targetBin after preparation step" }
+          $sizeMb = [math]::Round((Get-Item $targetBin).Length / 1MB, 2)
+          Write-Host "[+] Prepared $targetBin ($sizeMb MB)"
+
+      - name: Download GeoIP and GeoSite databases
+        shell: pwsh
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          gh release download --repo Loyalsoldier/v2ray-rules-dat --pattern "geoip.dat" --pattern "geosite.dat" --dir bin --clobber
+          foreach ($f in @("bin/geoip.dat", "bin/geosite.dat")) {
+            if (Test-Path $f) {
+              $sizeMb = [math]::Round((Get-Item $f).Length / 1MB, 2)
+              Write-Host "[+] Downloaded $f ($sizeMb MB)"
+            } else {
+              Write-Warning "$f not present"
+            }
+          }
+
+      - name: Build single-file standalone GUI (using pre-fetched binaries)
+        shell: pwsh
+        run: .\scripts\build-single-exe.ps1 -NoDownload
 
       - name: Upload single-file executable artifact
         uses: actions/upload-artifact@v4
