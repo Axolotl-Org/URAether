@@ -4,16 +4,19 @@ import {
   ArrowUp,
   ArrowUpToLine,
   Copy,
+  Database,
   FlaskConical,
   GripVertical,
   Pencil,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { api } from "../api";
+import { api, formatBytes } from "../api";
 import type {
+  GeoDataStatus,
   MultiCoreConfig,
   RuleParseError,
   RulePreset,
@@ -36,6 +39,7 @@ type RuleTypeStr =
   | "IP-CIDR6"
   | "DST-PORT"
   | "GEOIP"
+  | "GEOSITE"
   | "MATCH";
 
 const RULE_TYPES: { value: RuleTypeStr; label: string; placeholder: string }[] = [
@@ -46,7 +50,16 @@ const RULE_TYPES: { value: RuleTypeStr; label: string; placeholder: string }[] =
   { value: "IP-CIDR", label: "IP-CIDR (IPv4/CIDR)", placeholder: "10.0.0.0/8" },
   { value: "IP-CIDR6", label: "IP-CIDR6 (IPv6/CIDR)", placeholder: "fd00::/8" },
   { value: "DST-PORT", label: "DST-PORT (目标端口)", placeholder: "443 或 8080-8090" },
-  { value: "GEOIP", label: "GEOIP (PRIVATE / LAN / CN)", placeholder: "PRIVATE" },
+  {
+    value: "GEOSITE",
+    label: "GEOSITE (域名集合，如 cn / openai / category-ai-!cn)",
+    placeholder: "cn 或 category-ai-!cn",
+  },
+  {
+    value: "GEOIP",
+    label: "GEOIP (国家/地区 IP，如 PRIVATE / CN / US)",
+    placeholder: "CN",
+  },
   { value: "MATCH", label: "MATCH (兜底规则)", placeholder: "" },
 ];
 
@@ -90,7 +103,8 @@ function formatRule(
   noResolve: boolean
 ): string {
   if (ruleType === "MATCH") return `MATCH,${target}`;
-  const isIp = ruleType === "IP-CIDR" || ruleType === "IP-CIDR6";
+  const isIp =
+    ruleType === "IP-CIDR" || ruleType === "IP-CIDR6" || ruleType === "GEOIP";
   if (isIp && noResolve) return `${ruleType},${pattern.trim()},${target},no-resolve`;
   return `${ruleType},${pattern.trim()},${target}`;
 }
@@ -149,6 +163,9 @@ export default function RulesPage({
   const [presets, setPresets] = useState<RulePreset[]>([]);
   const [showPresets, setShowPresets] = useState(false);
 
+  const [geoStatus, setGeoStatus] = useState<GeoDataStatus | null>(null);
+  const [updatingGeo, setUpdatingGeo] = useState(false);
+
   const [search, setSearch] = useState("");
   const [filterType, setFilterType] = useState("ALL");
   const [filterTarget, setFilterTarget] = useState("ALL");
@@ -177,7 +194,23 @@ export default function RulesPage({
 
   useEffect(() => {
     void api.getRulePresets().then(setPresets).catch(() => {});
+    void api.getGeodataStatus().then(setGeoStatus).catch(() => {});
   }, []);
+
+  const handleUpdateGeo = async () => {
+    setUpdatingGeo(true);
+    try {
+      const next = await api.updateGeodata({ useLocalProxy: engineRunning });
+      setGeoStatus(next);
+      notify(
+        `GeoData 更新完成：geoip.dat (${next.geoip.entries_count} 项) / geosite.dat (${next.geosite.entries_count} 项)`
+      );
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setUpdatingGeo(false);
+    }
+  };
 
   const targetOptions = useMemo(() => {
     const out = ["DIRECT", "REJECT"];
@@ -242,7 +275,7 @@ export default function RulesPage({
       await onRulesSaved();
       notify(
         res.hot_reloaded
-          ? `已保存并热重载 ${res.count} 条规则（无需重连）`
+          ? `已保存并热重载 ${res.count} 条规则（已重置旧连接与 DNS 缓存）`
           : `已保存 ${res.count} 条规则（启动引擎后生效）`
       );
     } catch (err) {
@@ -373,6 +406,36 @@ export default function RulesPage({
         </div>
       </div>
 
+      {/* GeoData status bar */}
+      <div className="card" style={{ padding: "10px 14px" }}>
+        <div className="between" style={{ gap: 12, flexWrap: "wrap" }}>
+          <div className="row" style={{ gap: 10, fontSize: 12 }}>
+            <Database size={14} style={{ color: "var(--accent)" }} />
+            <strong>GeoData</strong>
+            <span className={`badge ${geoStatus?.geoip.loaded ? "success" : ""}`}>
+              geoip.dat:{" "}
+              {geoStatus?.geoip.loaded
+                ? `${geoStatus.geoip.entries_count} 项 · ${formatBytes(geoStatus.geoip.file_size)}`
+                : "内置回退"}
+            </span>
+            <span className={`badge ${geoStatus?.geosite.loaded ? "success" : ""}`}>
+              geosite.dat:{" "}
+              {geoStatus?.geosite.loaded
+                ? `${geoStatus.geosite.entries_count} 项 · ${formatBytes(geoStatus.geosite.file_size)}`
+                : "内置回退"}
+            </span>
+          </div>
+          <button
+            className="btn btn-sm"
+            disabled={updatingGeo}
+            onClick={() => void handleUpdateGeo()}
+          >
+            <RefreshCw size={13} />
+            {updatingGeo ? "更新中..." : "更新 GeoData"}
+          </button>
+        </div>
+      </div>
+
       {/* Interactive rule tester */}
       <div className="card" style={{ padding: 14 }}>
         <div className="row">
@@ -423,6 +486,11 @@ export default function RulesPage({
                 ? `命中第 #${testResult.matched_rule_index + 1} 条：${testResult.matched_rule}`
                 : "未命中具体规则，走默认策略"}
             </span>
+            {dirty && (
+              <span style={{ color: "var(--warning, #f59e0b)", fontSize: 12 }}>
+                提示：当前测试的是已生效规则，有未保存更改请先点击「保存并热重载」
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -677,7 +745,7 @@ export default function RulesPage({
               </div>
             )}
 
-            {(mType === "IP-CIDR" || mType === "IP-CIDR6") && (
+            {(mType === "IP-CIDR" || mType === "IP-CIDR6" || mType === "GEOIP") && (
               <label className="switch">
                 <input
                   type="checkbox"

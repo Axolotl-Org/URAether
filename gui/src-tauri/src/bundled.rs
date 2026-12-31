@@ -15,11 +15,19 @@ const BUNDLED_AETHER_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/aethe
 #[cfg(bundled_urnetwork)]
 const BUNDLED_URNETWORK_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/urnetwork.bin.gz"));
 
+#[cfg(bundled_geoip)]
+const BUNDLED_GEOIP_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/geoip.dat.gz"));
+
+#[cfg(bundled_geosite)]
+const BUNDLED_GEOSITE_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/geosite.dat.gz"));
+
 #[allow(dead_code)]
 fn bundle_tag() -> String {
     let a = option_env!("URAETHER_BUNDLED_AETHER_TAG").unwrap_or("none");
     let u = option_env!("URAETHER_BUNDLED_URNETWORK_TAG").unwrap_or("none");
-    format!("a-{a}_u-{u}")
+    let gi = option_env!("URAETHER_BUNDLED_GEOIP_TAG").unwrap_or("none");
+    let gs = option_env!("URAETHER_BUNDLED_GEOSITE_TAG").unwrap_or("none");
+    format!("a-{a}_u-{u}_gi-{gi}_gs-{gs}")
 }
 
 #[allow(dead_code)]
@@ -115,9 +123,49 @@ pub fn bundled_urnetwork_path() -> Option<PathBuf> {
     }
 }
 
+pub fn bundled_geoip_path() -> Option<PathBuf> {
+    #[cfg(bundled_geoip)]
+    {
+        let dir = runtime_dir()?;
+        let dest = dir.join("geoip.dat");
+        match extract_gzip_to(BUNDLED_GEOIP_GZ, &dest) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("[uraether] {e}");
+                None
+            }
+        }
+    }
+    #[cfg(not(bundled_geoip))]
+    {
+        None
+    }
+}
+
+pub fn bundled_geosite_path() -> Option<PathBuf> {
+    #[cfg(bundled_geosite)]
+    {
+        let dir = runtime_dir()?;
+        let dest = dir.join("geosite.dat");
+        match extract_gzip_to(BUNDLED_GEOSITE_GZ, &dest) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("[uraether] {e}");
+                None
+            }
+        }
+    }
+    #[cfg(not(bundled_geosite))]
+    {
+        None
+    }
+}
+
 pub fn ensure_extracted() {
     let _ = bundled_aether_path();
     let _ = bundled_urnetwork_path();
+    let _ = bundled_geoip_path();
+    let _ = bundled_geosite_path();
 }
 
 #[cfg(test)]

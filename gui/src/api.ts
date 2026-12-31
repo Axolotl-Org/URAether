@@ -3,6 +3,7 @@ import type {
   BootstrapInfo,
   CoreSnapshot,
   EngineStatus,
+  GeoDataStatus,
   GroupSnapshot,
   GuiSettings,
   LogEntry,
@@ -55,8 +56,19 @@ export const api = {
   testRule: (host: string, port?: number) =>
     invoke<RuleTestResult>("test_rule", { host, port }),
   getRulePresets: () => invoke<RulePreset[]>("get_rule_presets"),
+  getGeodataStatus: () => invoke<GeoDataStatus>("get_geodata_status"),
+  updateGeodata: (args?: {
+    useLocalProxy?: boolean;
+    geoipUrl?: string;
+    geositeUrl?: string;
+  }) => invoke<GeoDataStatus>("update_geodata", args || {}),
   setSystemProxy: (enable: boolean) =>
     invoke<boolean>("set_system_proxy", { enable }),
+  setTunMode: (enable: boolean) =>
+    invoke<EngineStatus>("set_tun_mode", { enable }),
+  relaunchAsAdmin: (autoTun?: boolean) =>
+    invoke<void>("relaunch_as_admin", { autoTun }),
+  clearAutoTunFlag: () => invoke<void>("clear_auto_tun_flag"),
   urnetworkCreatePassphrase: (args: {
     apiUrl?: string;
     networkName?: string;

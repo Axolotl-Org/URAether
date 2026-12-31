@@ -66,9 +66,13 @@ fn find_candidate(env_key: &str, bundled_name: &str, fallback_rel: &str) -> Opti
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(bundled_aether)");
     println!("cargo:rustc-check-cfg=cfg(bundled_urnetwork)");
+    println!("cargo:rustc-check-cfg=cfg(bundled_geoip)");
+    println!("cargo:rustc-check-cfg=cfg(bundled_geosite)");
     println!("cargo:rerun-if-env-changed=URAETHER_EMBED_BINS");
     println!("cargo:rerun-if-env-changed=URAETHER_BUNDLE_AETHER");
     println!("cargo:rerun-if-env-changed=URAETHER_BUNDLE_URNETWORK");
+    println!("cargo:rerun-if-env-changed=URAETHER_BUNDLE_GEOIP");
+    println!("cargo:rerun-if-env-changed=URAETHER_BUNDLE_GEOSITE");
 
     let embed = env::var("URAETHER_EMBED_BINS")
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -118,6 +122,28 @@ fn main() {
             println!("cargo:rustc-env=URAETHER_BUNDLED_URNETWORK_TAG={urnet_tag}");
         } else {
             println!("cargo:warning=URAETHER_EMBED_BINS=1: urnetwork-proxy-socks not found; building without bundled URNetwork binary");
+        }
+
+        if let Some(geoip_src) =
+            find_candidate("URAETHER_BUNDLE_GEOIP", "geoip.dat", "../../bin/geoip.dat")
+        {
+            println!("cargo:rerun-if-changed={}", geoip_src.display());
+            let geoip_tag = gzip_binary(&geoip_src, &out_dir.join("geoip.dat.gz"));
+            println!("cargo:rustc-cfg=bundled_geoip");
+            println!("cargo:rustc-env=URAETHER_BUNDLED_GEOIP_TAG={geoip_tag}");
+        } else {
+            println!("cargo:warning=URAETHER_EMBED_BINS=1: geoip.dat not found; building without bundled geoip.dat");
+        }
+
+        if let Some(geosite_src) =
+            find_candidate("URAETHER_BUNDLE_GEOSITE", "geosite.dat", "../../bin/geosite.dat")
+        {
+            println!("cargo:rerun-if-changed={}", geosite_src.display());
+            let geosite_tag = gzip_binary(&geosite_src, &out_dir.join("geosite.dat.gz"));
+            println!("cargo:rustc-cfg=bundled_geosite");
+            println!("cargo:rustc-env=URAETHER_BUNDLED_GEOSITE_TAG={geosite_tag}");
+        } else {
+            println!("cargo:warning=URAETHER_EMBED_BINS=1: geosite.dat not found; building without bundled geosite.dat");
         }
     }
 

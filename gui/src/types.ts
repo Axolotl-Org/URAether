@@ -61,11 +61,49 @@ export interface ListenConfig {
   api?: string | null;
 }
 
+export interface GeoDataConfig {
+  geoip_path?: string | null;
+  geosite_path?: string | null;
+  geoip_url?: string | null;
+  geosite_url?: string | null;
+}
+
+export interface GeoDbInfo {
+  loaded: boolean;
+  source: string;
+  path: string | null;
+  entries_count: number;
+  file_size: number;
+  modified_secs: number | null;
+}
+
+export interface GeoDataStatus {
+  geoip: GeoDbInfo;
+  geosite: GeoDbInfo;
+  default_geoip_url: string;
+  default_geosite_url: string;
+}
+
+export interface TunConfig {
+  enabled: boolean;
+  name: string;
+  address: string;
+  address_v6?: string | null;
+  mtu: number;
+  auto_route: boolean;
+  dns: string[];
+  exclude_routes?: string[];
+  dns_hijack: boolean;
+  wintun_dll?: string | null;
+}
+
 export interface MultiCoreConfig {
   listen: ListenConfig;
   sniff: boolean;
   default_core: string;
+  tun?: TunConfig;
   state_dir?: string | null;
+  geodata?: GeoDataConfig | null;
   cores: CoreProfile[];
   groups: ProxyGroup[];
   rules: string[];
@@ -74,6 +112,8 @@ export interface MultiCoreConfig {
 export interface GuiSettings {
   aether_bin?: string | null;
   urnetwork_bin?: string | null;
+  geoip_path?: string | null;
+  geosite_path?: string | null;
 }
 
 export interface BootstrapInfo {
@@ -83,6 +123,9 @@ export interface BootstrapInfo {
   settings: GuiSettings;
   system_proxy_enabled: boolean;
   engine_running: boolean;
+  is_elevated?: boolean;
+  tun_active?: boolean;
+  auto_tun_requested?: boolean;
 }
 
 export interface EngineStatus {
@@ -99,6 +142,11 @@ export interface EngineStatus {
   rules_count: number;
   cores_count: number;
   system_proxy_enabled: boolean;
+  tun_active?: boolean;
+  tun_name?: string | null;
+  tun_address?: string | null;
+  tun_error?: string | null;
+  is_elevated?: boolean;
 }
 
 export interface CoreSnapshot {

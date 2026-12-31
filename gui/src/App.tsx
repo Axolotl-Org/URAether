@@ -31,6 +31,10 @@ const NAV_ITEMS: { id: PageId; label: string; icon: typeof Activity }[] = [
   { id: "settings", label: "设置", icon: Settings },
 ];
 
+let autoTunTriggered = false;
+
+const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
 export default function App() {
   const [page, setPage] = useState<PageId>("dashboard");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
@@ -45,6 +49,8 @@ export default function App() {
     rules_count: 0,
     cores_count: 0,
     system_proxy_enabled: false,
+    tun_active: false,
+    is_elevated: false,
   });
   const [cores, setCores] = useState<CoreSnapshot[]>([]);
   const [groups, setGroups] = useState<GroupSnapshot[]>([]);
@@ -76,6 +82,36 @@ export default function App() {
       setStatus(s);
       setCores(cs.cores);
       setGroups(gs.groups);
+
+      if (b.auto_tun_requested && b.is_elevated && !autoTunTriggered) {
+        autoTunTriggered = true;
+        void api.clearAutoTunFlag().catch(() => {});
+        setBusy(true);
+        try {
+          await sleep(300);
+          let curStatus = s;
+          if (!curStatus.running) {
+            try {
+              curStatus = await api.startEngine();
+            } catch {
+              await sleep(400);
+              curStatus = await api.startEngine();
+            }
+          }
+          if (!curStatus.tun_active) {
+            curStatus = await api.setTunMode(true);
+          }
+          setStatus(curStatus);
+          notify("已以管理员身份重启并开启 TUN 模式");
+          const [cs2, gs2] = await Promise.all([api.getCores(), api.getGroups()]);
+          setCores(cs2.cores);
+          setGroups(gs2.groups);
+        } catch (err) {
+          notify(`自动开启 TUN 模式失败：${String(err)}`, true);
+        } finally {
+          setBusy(false);
+        }
+      }
     } catch (err) {
       notify(String(err), true);
     }
@@ -113,10 +149,24 @@ export default function App() {
       if (status.running) {
         await api.stopEngine();
         notify("URAether 外层路由已停止");
-      } else {
-        await api.startEngine();
-        notify("URAether 外层路由已启动");
+        await refreshAll();
+        return;
       }
+      const isElevated = status.is_elevated ?? bootstrap?.is_elevated ?? false;
+      if (config?.tun?.enabled && !isElevated) {
+        try {
+          notify("正在请求管理员权限以启动 TUN 模式...");
+          await api.relaunchAsAdmin(true);
+          return;
+        } catch {
+          await api.startEngine();
+          notify("已取消管理员提权，已以普通模式启动（仅 SOCKS5/HTTP）");
+          await refreshAll();
+          return;
+        }
+      }
+      await api.startEngine();
+      notify("URAether 外层路由已启动");
       await refreshAll();
     } catch (err) {
       notify(String(err), true);
@@ -155,6 +205,41 @@ export default function App() {
       await api.setSystemProxy(enable);
       notify(enable ? "已开启 Windows 系统代理" : "已关闭 Windows 系统代理");
       await pollRuntime();
+    } catch (err) {
+      notify(String(err), true);
+    }
+  };
+
+  const handleTunMode = async (enable: boolean) => {
+    const isElevated = status.is_elevated ?? bootstrap?.is_elevated ?? false;
+    if (enable && !isElevated) {
+      try {
+        notify("正在请求管理员权限以开启 TUN 模式...");
+        await api.relaunchAsAdmin(true);
+      } catch {
+        notify("已取消管理员授权，TUN 模式未开启", true);
+      }
+      return;
+    }
+    setBusy(true);
+    try {
+      if (enable && !status.running) {
+        await api.startEngine();
+      }
+      const nextStatus = await api.setTunMode(enable);
+      setStatus(nextStatus);
+      notify(enable ? "TUN 虚拟网卡模式已开启" : "TUN 虚拟网卡模式已关闭，路由已恢复");
+      await pollRuntime();
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRelaunchAdmin = async () => {
+    try {
+      await api.relaunchAsAdmin(true);
     } catch (err) {
       notify(String(err), true);
     }
@@ -213,6 +298,8 @@ export default function App() {
             onToggleEngine={handleToggleEngine}
             onRestartEngine={handleRestartEngine}
             onToggleSysProxy={handleSystemProxy}
+            onToggleTunMode={handleTunMode}
+            onRelaunchAdmin={handleRelaunchAdmin}
             onCopy={(text) => {
               void navigator.clipboard.writeText(text);
               notify(`已复制 ${text}`);

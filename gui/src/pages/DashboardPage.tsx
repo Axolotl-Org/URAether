@@ -7,6 +7,7 @@ import {
   ArrowUp,
   ArrowDown,
   Zap,
+  ShieldCheck,
 } from "lucide-react";
 import { formatBytes, formatUptime } from "../api";
 import type {
@@ -26,6 +27,8 @@ interface Props {
   onToggleEngine: () => void;
   onRestartEngine: () => void;
   onToggleSysProxy: (enable: boolean) => void;
+  onToggleTunMode: (enable: boolean) => void;
+  onRelaunchAdmin: () => void;
   onCopy: (text: string) => void;
   onNavigate: (page: PageId) => void;
 }
@@ -54,12 +57,16 @@ export default function DashboardPage({
   onToggleEngine,
   onRestartEngine,
   onToggleSysProxy,
+  onToggleTunMode,
+  onRelaunchAdmin,
   onCopy,
   onNavigate,
 }: Props) {
   const socksAddr = status.socks_addr || config?.listen.socks || "127.0.0.1:1819";
   const httpAddr = status.http_addr || config?.listen.http || "127.0.0.1:1820";
   const hasUrnetCore = config?.cores.some((c) => c.kind === "urnetwork" && c.enabled);
+  const isElevated = status.is_elevated ?? bootstrap?.is_elevated ?? false;
+  const tunWantsAdmin = !isElevated && (Boolean(status.tun_error) || Boolean(config?.tun?.enabled));
 
   return (
     <>
@@ -109,6 +116,25 @@ export default function DashboardPage({
         </div>
       )}
 
+      {(status.tun_error || tunWantsAdmin) && (
+        <div className="notice error between">
+          <div className="row">
+            <AlertTriangle size={16} />
+            <span>
+              {status.tun_error
+                ? `TUN 模式提示：${status.tun_error}`
+                : "配置已启用 TUN 模式，但当前不是管理员权限运行，无法创建虚拟网卡与接管路由。"}
+            </span>
+          </div>
+          {!isElevated && (
+            <button className="btn btn-sm btn-primary" onClick={onRelaunchAdmin}>
+              <ShieldCheck size={14} />
+              以管理员身份重启
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="card hero-card">
         <div>
           <div className="row" style={{ marginBottom: 10 }}>
@@ -117,6 +143,12 @@ export default function DashboardPage({
               {status.running ? `已运行 ${formatUptime(status.uptime_secs)}` : "引擎未启动"}
             </span>
             {status.version && <span className="badge accent">Aether v{status.version}</span>}
+            {status.tun_active && (
+              <span className="badge success">
+                TUN {status.tun_name || config?.tun?.name || "URAether"} ·{" "}
+                {status.tun_address || config?.tun?.address || "172.19.0.1/30"}
+              </span>
+            )}
           </div>
           <div className="row">
             <button className="addr-chip" onClick={() => onCopy(`socks5h://${socksAddr}`)}>
@@ -131,6 +163,18 @@ export default function DashboardPage({
         </div>
 
         <div className="row">
+          <label
+            className="switch"
+            title="创建 Wintun 虚拟网卡接管全系统 TCP/UDP 流量（需要管理员权限，退出自动恢复路由）"
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(status.tun_active)}
+              disabled={busy}
+              onChange={(e) => onToggleTunMode(e.target.checked)}
+            />
+            <span>TUN 模式</span>
+          </label>
           <label className="switch" title="仅在你主动开启时修改 Windows 系统代理，退出时自动恢复">
             <input
               type="checkbox"
@@ -164,6 +208,12 @@ export default function DashboardPage({
               SOCKS5 {socksAddr}
               <br />
               HTTP {httpAddr}
+              {status.tun_active && (
+                <>
+                  <br />
+                  TUN 虚拟网卡接管全系统流量
+                </>
+              )}
             </div>
           </div>
           <div className="topology-arrow">→</div>

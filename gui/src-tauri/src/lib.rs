@@ -5,13 +5,20 @@ mod urnet_auth;
 
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{Manager, RunEvent, State};
-use uraether_config::{presets, validate_rule, MultiCoreConfig, RouteHost, RulePreset};
+use uraether_config::geodata::{
+    discover_geodata_file, geo_status, load_geoip_file, load_geosite_file, GeoIpDb, GeoSiteDb,
+    DEFAULT_GEOIP_URL, DEFAULT_GEOSITE_URL,
+};
+use uraether_config::{
+    presets, validate_rule, GeoDataStatus, MultiCoreConfig, RouteHost, RulePreset,
+};
 use uraether_router::{BinaryPaths, RouterHandle};
 
 use crate::process::{discover_aether_binary, discover_urnetwork_binary};
@@ -21,6 +28,10 @@ use crate::sysproxy::SystemProxyGuard;
 pub struct GuiSettings {
     pub aether_bin: Option<String>,
     pub urnetwork_bin: Option<String>,
+    #[serde(default)]
+    pub geoip_path: Option<String>,
+    #[serde(default)]
+    pub geosite_path: Option<String>,
 }
 
 pub struct AppState {
@@ -29,6 +40,7 @@ pub struct AppState {
     pub settings: Mutex<GuiSettings>,
     pub router: Mutex<Option<RouterHandle>>,
     pub sysproxy: SystemProxyGuard,
+    pub pending_auto_tun: AtomicBool,
 }
 
 impl AppState {
@@ -53,12 +65,72 @@ impl AppState {
             .and_then(|s| serde_json::from_str::<GuiSettings>(&s).ok())
             .unwrap_or_default();
 
-        Self {
+        let pending_auto_tun = std::env::args().any(|a| a == "--auto-tun");
+        let state = Self {
             config_path,
             settings_path,
             settings: Mutex::new(settings),
             router: Mutex::new(None),
             sysproxy: SystemProxyGuard::default(),
+            pending_auto_tun: AtomicBool::new(pending_auto_tun),
+        };
+        state.load_active_geodata();
+        state
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.config_path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn load_active_geodata(&self) {
+        let settings = self.settings.lock().unwrap().clone();
+        let cfg = self.read_config().ok();
+        let gd = cfg.as_ref().and_then(|c| c.geodata.as_ref());
+        let data_dir = self.data_dir();
+
+        let geoip_candidates = [
+            settings
+                .geoip_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            gd.and_then(|g| g.geoip_path.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            Some(data_dir.join("geoip.dat")),
+            bundled::bundled_geoip_path(),
+            discover_geodata_file(None, &[], "geoip.dat"),
+        ];
+        for cand in geoip_candidates.into_iter().flatten() {
+            if cand.is_file() && load_geoip_file(&cand).is_ok() {
+                break;
+            }
+        }
+
+        let geosite_candidates = [
+            settings
+                .geosite_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            gd.and_then(|g| g.geosite_path.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            Some(data_dir.join("geosite.dat")),
+            bundled::bundled_geosite_path(),
+            discover_geodata_file(None, &[], "geosite.dat"),
+        ];
+        for cand in geosite_candidates.into_iter().flatten() {
+            if cand.is_file() && load_geosite_file(&cand).is_ok() {
+                break;
+            }
         }
     }
 
@@ -99,11 +171,20 @@ struct BootstrapInfo {
     settings: GuiSettings,
     system_proxy_enabled: bool,
     engine_running: bool,
+    is_elevated: bool,
+    tun_active: bool,
+    auto_tun_requested: bool,
 }
 
 #[tauri::command]
 fn get_bootstrap_info(state: State<'_, AppState>) -> BootstrapInfo {
     let settings = state.settings.lock().unwrap().clone();
+    let tun_active = state
+        .router
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|r| r.status().tun_active);
     BootstrapInfo {
         config_path: state.config_path.display().to_string(),
         aether_bin: discover_aether_binary(settings.aether_bin.as_deref())
@@ -113,13 +194,25 @@ fn get_bootstrap_info(state: State<'_, AppState>) -> BootstrapInfo {
         settings,
         system_proxy_enabled: state.sysproxy.is_active(),
         engine_running: state.is_running(),
+        is_elevated: uraether_router::tun::is_elevated(),
+        tun_active,
+        auto_tun_requested: state.pending_auto_tun.load(Ordering::Relaxed),
     }
+}
+
+#[tauri::command]
+fn clear_auto_tun_flag(state: State<'_, AppState>) {
+    state.pending_auto_tun.store(false, Ordering::Relaxed);
 }
 
 #[tauri::command]
 fn save_gui_settings(state: State<'_, AppState>, settings: GuiSettings) -> Result<BootstrapInfo, String> {
     state.save_settings(&settings)?;
     *state.settings.lock().unwrap() = settings;
+    state.load_active_geodata();
+    if let Some(r) = state.router.lock().unwrap().as_ref() {
+        r.notify_geodata_updated();
+    }
     Ok(get_bootstrap_info(state))
 }
 
@@ -139,6 +232,7 @@ fn save_config(state: State<'_, AppState>, config: MultiCoreConfig) -> Result<()
     if let Some(r) = state.router.lock().unwrap().as_ref() {
         r.apply_config(config);
     }
+    state.load_active_geodata();
     Ok(())
 }
 
@@ -149,6 +243,7 @@ fn save_config_yaml(state: State<'_, AppState>, yaml: String) -> Result<MultiCor
     if let Some(r) = state.router.lock().unwrap().as_ref() {
         r.apply_config(cfg.clone());
     }
+    state.load_active_geodata();
     Ok(cfg)
 }
 
@@ -210,6 +305,11 @@ fn get_engine_status(state: State<'_, AppState>) -> Result<serde_json::Value, St
         "uptime_secs": 0,
         "rules_count": cfg.as_ref().map(|c| c.rules.len()).unwrap_or(0),
         "cores_count": cfg.as_ref().map(|c| c.cores.len()).unwrap_or(0),
+        "tun_active": false,
+        "tun_name": null,
+        "tun_address": null,
+        "tun_error": null,
+        "is_elevated": uraether_router::tun::is_elevated(),
     }))
 }
 
@@ -351,12 +451,17 @@ fn update_rules(
     if !errors.is_empty() {
         return Ok(json!({ "ok": false, "errors": errors }));
     }
-    state.write_config(&cfg)?;
 
     let mut hot_reloaded = false;
     if let Some(r) = state.router.lock().unwrap().as_ref() {
-        hot_reloaded = r.update_rules(rules, default_core).is_ok();
+        match r.update_rules(rules, default_core) {
+            Ok(_) => hot_reloaded = true,
+            Err(errors) => return Ok(json!({ "ok": false, "errors": errors })),
+        }
     }
+    // Write full config from disk after hot-reload so fields like tun/geodata/cores/groups stay preserved.
+    state.write_config(&cfg)?;
+
     Ok(json!({
         "ok": true,
         "count": cfg.rules.len(),
@@ -404,6 +509,128 @@ fn get_rule_presets() -> Vec<RulePreset> {
 }
 
 #[tauri::command]
+fn get_geodata_status() -> GeoDataStatus {
+    geo_status()
+}
+
+fn write_atomic_file(dest: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建目录 {}: {e}", parent.display()))?;
+    }
+    let tmp = dest.with_extension("dat.tmp");
+    std::fs::write(&tmp, bytes)
+        .map_err(|e| format!("写入临时文件 {} 失败: {e}", tmp.display()))?;
+    if dest.exists() {
+        let _ = std::fs::remove_file(dest);
+    }
+    std::fs::rename(&tmp, dest)
+        .map_err(|e| format!("重命名文件到 {} 失败: {e}", dest.display()))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_geodata(
+    state: State<'_, AppState>,
+    use_local_proxy: Option<bool>,
+    geoip_url: Option<String>,
+    geosite_url: Option<String>,
+) -> Result<GeoDataStatus, String> {
+    let cfg = state.read_config().ok();
+    let gd = cfg.as_ref().and_then(|c| c.geodata.as_ref());
+
+    let ip_url = geoip_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            gd.and_then(|g| g.geoip_url.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(DEFAULT_GEOIP_URL)
+        .to_string();
+
+    let site_url = geosite_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            gd.and_then(|g| g.geosite_url.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(DEFAULT_GEOSITE_URL)
+        .to_string();
+
+    let data_dir = state.data_dir();
+    let proxy_url = resolve_optional_proxy(&state, use_local_proxy.unwrap_or(false));
+
+    let mut builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .user_agent("URAether-geodata/1.0");
+    if let Some(pu) = &proxy_url {
+        let proxy = reqwest::Proxy::all(pu).map_err(|e| format!("代理地址无效: {e}"))?;
+        builder = builder.proxy(proxy);
+    }
+    let client = builder
+        .build()
+        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+
+    let ip_resp = client
+        .get(&ip_url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 geoip.dat 失败: {e}"))?;
+    if !ip_resp.status().is_success() {
+        return Err(format!("下载 geoip.dat 失败: HTTP {}", ip_resp.status()));
+    }
+    let ip_bytes = ip_resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取 geoip.dat 响应失败: {e}"))?
+        .to_vec();
+    if ip_bytes.is_empty() {
+        return Err("下载的 geoip.dat 为空文件".to_string());
+    }
+    // Validate before writing to disk.
+    let _ = GeoIpDb::from_bytes(ip_bytes.clone(), None, None)
+        .map_err(|e| format!("geoip.dat 校验失败: {e}"))?;
+
+    let site_resp = client
+        .get(&site_url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 geosite.dat 失败: {e}"))?;
+    if !site_resp.status().is_success() {
+        return Err(format!("下载 geosite.dat 失败: HTTP {}", site_resp.status()));
+    }
+    let site_bytes = site_resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取 geosite.dat 响应失败: {e}"))?
+        .to_vec();
+    if site_bytes.is_empty() {
+        return Err("下载的 geosite.dat 为空文件".to_string());
+    }
+    // Validate before writing to disk.
+    let _ = GeoSiteDb::from_bytes(site_bytes.clone(), None, None)
+        .map_err(|e| format!("geosite.dat 校验失败: {e}"))?;
+
+    let ip_dest = data_dir.join("geoip.dat");
+    let site_dest = data_dir.join("geosite.dat");
+    write_atomic_file(&ip_dest, &ip_bytes)?;
+    write_atomic_file(&site_dest, &site_bytes)?;
+
+    load_geoip_file(&ip_dest)?;
+    load_geosite_file(&site_dest)?;
+    if let Some(r) = state.router.lock().unwrap().as_ref() {
+        r.notify_geodata_updated();
+    }
+    Ok(geo_status())
+}
+
+#[tauri::command]
 fn set_system_proxy(state: State<'_, AppState>, enable: bool) -> Result<bool, String> {
     let cfg = state.read_config()?;
     let proxy = cfg
@@ -413,6 +640,90 @@ fn set_system_proxy(state: State<'_, AppState>, enable: bool) -> Result<bool, St
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(cfg.listen.socks.as_str());
     state.sysproxy.set(enable, proxy)
+}
+
+#[tauri::command]
+async fn set_tun_mode(state: State<'_, AppState>, enable: bool) -> Result<serde_json::Value, String> {
+    let sup = {
+        let guard = state.router.lock().unwrap();
+        guard.as_ref().map(|r| r.supervisor())
+    };
+    let Some(sup) = sup else {
+        if enable {
+            return Err("请先启动外层路由".to_string());
+        }
+        return get_engine_status(state);
+    };
+    let status = sup.set_tun_enabled(enable).await?;
+    let mut val = serde_json::to_value(status).map_err(|e| e.to_string())?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "system_proxy_enabled".to_string(),
+            json!(state.sysproxy.is_active()),
+        );
+    }
+    Ok(val)
+}
+
+#[tauri::command]
+fn relaunch_as_admin(
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+    auto_tun: Option<bool>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+        let verb: Vec<u16> = OsStr::new("runas").encode_wide().chain(Some(0)).collect();
+        let file: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+        let params: Option<Vec<u16>> = if auto_tun.unwrap_or(false) {
+            Some(OsStr::new("--auto-tun").encode_wide().chain(Some(0)).collect())
+        } else {
+            None
+        };
+        let dir: Vec<u16> = exe
+            .parent()
+            .map(|p| p.as_os_str().encode_wide().chain(Some(0)).collect())
+            .unwrap_or_else(|| vec![0]);
+
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                params.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+                dir.as_ptr(),
+                1, // SW_SHOWNORMAL
+            )
+        };
+        if rc <= 32 {
+            return Err(format!("提权启动失败或用户已取消 (code={rc})"));
+        }
+        state.sysproxy.restore_if_enabled();
+        state.stop_router();
+        app_handle.exit(0);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app_handle, state, auto_tun);
+        Err("一键提权重启目前仅支持 Windows".to_string())
+    }
 }
 
 fn resolve_optional_proxy(state: &AppState, use_local_proxy: bool) -> Option<String> {
@@ -485,7 +796,12 @@ pub fn run() {
             validate_rule_line,
             test_rule,
             get_rule_presets,
+            get_geodata_status,
+            update_geodata,
             set_system_proxy,
+            set_tun_mode,
+            relaunch_as_admin,
+            clear_auto_tun_flag,
             urnetwork_create_passphrase,
             urnetwork_login_passphrase,
         ])
