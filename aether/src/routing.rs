@@ -183,6 +183,7 @@ pub fn is_private(ip: IpAddr) -> bool {
 pub struct RuleSet {
     block: Vec<Matcher>,
     direct: Vec<Matcher>,
+    clash: Option<uraether_config::RouteTable>,
 }
 
 impl RuleSet {
@@ -203,13 +204,44 @@ impl RuleSet {
             }
         }
 
-        Self::parse(&block, &direct)
+        let mut set = Self::parse(&block, &direct);
+
+        if let Ok(clash_path) = crate::settings::var("AETHER_RULES_CLASH") {
+            let trimmed = clash_path.trim();
+            if !trimmed.is_empty() {
+                match std::fs::read_to_string(trimmed) {
+                    Ok(text) => {
+                        let (table, errors) = uraether_config::parse_clash_text(
+                            &text,
+                            uraether_config::RouteTarget::Core("PROXY".to_string()),
+                        );
+                        if !errors.is_empty() {
+                            log::warn!(
+                                "[-] {} invalid line(s) in clash rules file {trimmed}",
+                                errors.len()
+                            );
+                        }
+                        log::info!(
+                            "[+] clash routing rules loaded from {trimmed}: {} rule(s)",
+                            table.rules().len()
+                        );
+                        set.clash = Some(table);
+                    }
+                    Err(error) => {
+                        log::warn!("[-] could not read clash rules file {trimmed}: {error}");
+                    }
+                }
+            }
+        }
+
+        set
     }
 
     pub fn parse(block: &str, direct: &str) -> Self {
         let set = Self {
             block: parse_list(block),
             direct: parse_list(direct),
+            clash: None,
         };
 
         if !set.is_empty() {
@@ -223,11 +255,16 @@ impl RuleSet {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.block.is_empty() && self.direct.is_empty()
+        self.block.is_empty()
+            && self.direct.is_empty()
+            && self
+                .clash
+                .as_ref()
+                .is_none_or(|t| t.rules().is_empty())
     }
 
     pub fn has_domain_rules(&self) -> bool {
-        self.block.iter().chain(self.direct.iter()).any(|rule| {
+        let legacy = self.block.iter().chain(self.direct.iter()).any(|rule| {
             matches!(
                 rule,
                 Matcher::DomainSuffix(_)
@@ -235,7 +272,8 @@ impl RuleSet {
                     | Matcher::DomainKeyword(_)
                     | Matcher::DomainRegex(_)
             )
-        })
+        });
+        legacy || self.clash.as_ref().is_some_and(|t| t.has_domain_rules())
     }
 
     pub fn decide(&self, host: Host<'_>, port: u16) -> Action {
@@ -244,6 +282,18 @@ impl RuleSet {
         }
         if self.direct.iter().any(|rule| rule.matches(host, port)) {
             return Action::Direct;
+        }
+        if let Some(table) = &self.clash {
+            let route_host = match host {
+                Host::Domain(name) => uraether_config::RouteHost::Domain(name),
+                Host::Ip(ip) => uraether_config::RouteHost::Ip(ip),
+            };
+            let decision = table.decide(route_host, port);
+            return match decision.target {
+                uraether_config::RouteTarget::Reject => Action::Block,
+                uraether_config::RouteTarget::Direct => Action::Direct,
+                uraether_config::RouteTarget::Core(_) => Action::Proxy,
+            };
         }
         Action::Proxy
     }
@@ -325,6 +375,7 @@ mod tests {
         RuleSet {
             block: parse_list(block),
             direct: parse_list(direct),
+            clash: None,
         }
     }
 

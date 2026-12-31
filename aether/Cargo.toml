@@ -29,6 +29,7 @@ base64 = "0.22"
 hex = "0.4"
 rand = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uraether-config = { path = "../uraether-config" }
 ring = "0.17"
 octets = { path = "../quiche/octets" }
 log = "0.4"

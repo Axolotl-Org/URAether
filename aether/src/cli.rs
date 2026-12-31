@@ -432,6 +432,15 @@ Routing (which traffic goes where):
   --route-direct <list>    send these straight out, bypassing the tunnel
   --routes <path>          load both lists from a file with [block] and [direct]
                            sections
+  --rules-clash <path>     load Clash-style rules (TYPE,PATTERN,TARGET) from a
+                           file (supports DOMAIN, DOMAIN-SUFFIX, DOMAIN-KEYWORD,
+                           DOMAIN-REGEX, IP-CIDR, IP-CIDR6, DST-PORT, GEOIP, MATCH)
+
+Multi-Core mode:
+  -M, --multi-config <path>
+                           run URAether multi-core orchestrator from a YAML config
+  --api-bind <addr>        override Control API listen address (e.g. 127.0.0.1:1899)
+  --check-config <path>    validate a multi-core YAML config and exit
                            list entries are comma or newline separated and may be:
                              example.com          the name and every subdomain
                              full:example.com     that exact name only
@@ -621,6 +630,10 @@ Environment variables:
   AETHER_ROUTE_BLOCK               --route-block
   AETHER_ROUTE_DIRECT              --route-direct
   AETHER_ROUTES_FILE               --routes
+  AETHER_RULES_CLASH               --rules-clash
+  AETHER_MULTI_CONFIG              --multi-config
+  AETHER_API_BIND                  --api-bind
+  AETHER_CHECK_CONFIG              --check-config
   AETHER_CONFIG                    --config
   AETHER_WG_CONFIG                 --wg-config
   AETHER_MASQUE_CONFIG             --masque-config
@@ -859,6 +872,10 @@ pub fn parse_args(args: Vec<String>) -> crate::error::Result<Parsed> {
             "--route-block" => set("AETHER_ROUTE_BLOCK", next_value!()),
             "--route-direct" => set("AETHER_ROUTE_DIRECT", next_value!()),
             "--routes" => set("AETHER_ROUTES_FILE", next_value!()),
+            "--rules-clash" => set("AETHER_RULES_CLASH", next_value!()),
+            "-M" | "--multi-config" => set("AETHER_MULTI_CONFIG", next_value!()),
+            "--api-bind" => set("AETHER_API_BIND", next_value!()),
+            "--check-config" => set("AETHER_CHECK_CONFIG", next_value!()),
 
             "--tls-groups" => set("AETHER_TLS_GROUPS", next_value!()),
             "--tls-key-shares" => set("AETHER_TLS_KEY_SHARES", next_value!()),

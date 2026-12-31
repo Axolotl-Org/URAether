@@ -18,6 +18,7 @@ pub mod lastconn;
 pub mod masque;
 pub mod masque_h2;
 mod modes;
+pub mod multicore;
 pub mod nat64;
 pub mod netstack;
 pub mod noize;
@@ -115,6 +116,28 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
 
     let base_config =
         crate::settings::var("AETHER_CONFIG").unwrap_or_else(|_| DEFAULT_CONFIG.to_string());
+
+    if let Ok(check_path) = crate::settings::var("AETHER_CHECK_CONFIG") {
+        let trimmed = check_path.trim();
+        if !trimmed.is_empty() {
+            return multicore::check_config(std::path::Path::new(trimmed));
+        }
+    }
+
+    if let Ok(multi_path) = crate::settings::var("AETHER_MULTI_CONFIG") {
+        let trimmed = multi_path.trim();
+        if !trimmed.is_empty() {
+            let api_override: Option<SocketAddr> = match crate::settings::var("AETHER_API_BIND") {
+                Ok(raw) if !raw.trim().is_empty() => Some(
+                    raw.trim()
+                        .parse()
+                        .map_err(|_| AetherError::from(crate::cli::CliError::BadListen(raw)))?,
+                ),
+                _ => None,
+            };
+            return multicore::run_multicore(std::path::Path::new(trimmed), api_override).await;
+        }
+    }
 
     if let Some(wanted) = register_request()? {
         return register_identities(wanted, &base_config).await;

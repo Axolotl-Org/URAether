@@ -74,12 +74,12 @@ pub(crate) const ATYP_V4: u8 = 0x01;
 pub(crate) const ATYP_DOMAIN: u8 = 0x03;
 pub(crate) const ATYP_V6: u8 = 0x04;
 pub(crate) const REP_OK: u8 = 0x00;
-const REP_GENERAL: u8 = 0x01;
-const REP_NOT_ALLOWED: u8 = 0x02;
-const REP_NOT_SUPPORTED: u8 = 0x07;
+pub(crate) const REP_GENERAL: u8 = 0x01;
+pub(crate) const REP_NOT_ALLOWED: u8 = 0x02;
+pub(crate) const REP_NOT_SUPPORTED: u8 = 0x07;
 
 #[derive(Debug, Clone)]
-enum Target {
+pub(crate) enum Target {
     Ip(IpAddr),
     Domain(String),
 }
@@ -292,7 +292,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const ACCEPT_WARN_EVERY: Duration = Duration::from_secs(10);
 
-fn client_limit() -> usize {
+pub(crate) fn client_limit() -> usize {
     if let Some(limit) = crate::settings::var("AETHER_MAX_CLIENTS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
@@ -313,7 +313,7 @@ fn client_limit() -> usize {
     }
 }
 
-async fn accept_clients<L, F, Fut>(
+pub(crate) async fn accept_clients<L, F, Fut>(
     listener: L,
     kind: &'static str,
     max: usize,
@@ -439,7 +439,7 @@ fn due(last: &mut Option<std::time::Instant>, every: Duration) -> bool {
     true
 }
 
-fn enable_keepalive(sock: &TcpStream) {
+pub(crate) fn enable_keepalive(sock: &TcpStream) {
     let idle = crate::netstack::tcp_keepalive();
     let probes = socket2::TcpKeepalive::new().with_time(idle);
     #[cfg(any(
@@ -550,7 +550,7 @@ async fn handle_client(mut sock: TcpStream, stack: StackHandle) -> Result<()> {
     }
 }
 
-async fn read_request(sock: &mut TcpStream) -> Result<(u8, Target, u16)> {
+pub(crate) async fn read_request(sock: &mut TcpStream) -> Result<(u8, Target, u16)> {
     handshake(sock).await?;
 
     let mut head = [0u8; 4];
@@ -603,19 +603,19 @@ async fn read_target(sock: &mut TcpStream, atyp: u8) -> Result<(Target, u16)> {
     Ok((target, u16::from_be_bytes(port)))
 }
 
-async fn reply(sock: &mut TcpStream, code: u8) -> Result<()> {
+pub(crate) async fn reply(sock: &mut TcpStream, code: u8) -> Result<()> {
     sock.write_all(&[VER, code, 0x00, ATYP_V4, 0, 0, 0, 0, 0, 0])
         .await?;
     Ok(())
 }
 
-async fn refuse(sock: &mut TcpStream, replied: bool, code: u8) {
+pub(crate) async fn refuse(sock: &mut TcpStream, replied: bool, code: u8) {
     if !replied {
         let _ = reply(sock, code).await;
     }
 }
 
-async fn reply_bound(sock: &mut TcpStream, bound: SocketAddr) -> Result<()> {
+pub(crate) async fn reply_bound(sock: &mut TcpStream, bound: SocketAddr) -> Result<()> {
     let mut buf = vec![VER, REP_OK, 0x00];
     match bound.ip() {
         IpAddr::V4(v4) => {
@@ -871,7 +871,7 @@ fn decide_route(set: &RuleSet, target: &Target, sniffed: Option<&str>, port: u16
     }
 }
 
-fn sniff_enabled() -> bool {
+pub(crate) fn sniff_enabled() -> bool {
     !matches!(
         crate::settings::var("AETHER_ROUTE_SNIFF").as_deref(),
         Ok("0") | Ok("off") | Ok("false")
@@ -887,7 +887,7 @@ fn sniff_window() -> Duration {
     Duration::from_millis(ms)
 }
 
-async fn read_sniff_head(sock: &mut TcpStream) -> Option<Vec<u8>> {
+pub(crate) async fn read_sniff_head(sock: &mut TcpStream) -> Option<Vec<u8>> {
     let mut head = vec![0u8; crate::sniff::PEEK_BUDGET];
     match tokio::time::timeout(sniff_window(), sock.read(&mut head)).await {
         Ok(Ok(0)) => None,
@@ -1507,7 +1507,7 @@ fn normalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
-fn udp_relay_address(sock: &TcpStream) -> std::io::Result<SocketAddr> {
+pub(crate) fn udp_relay_address(sock: &TcpStream) -> std::io::Result<SocketAddr> {
     let mut reached = sock.local_addr()?;
     if let IpAddr::V4(v4) = normalize_ip(reached.ip()) {
         reached = SocketAddr::new(v4.into(), 0);
@@ -1516,14 +1516,14 @@ fn udp_relay_address(sock: &TcpStream) -> std::io::Result<SocketAddr> {
     Ok(reached)
 }
 
-fn expected_udp_source(control_peer: SocketAddr, requested: &Target) -> IpAddr {
+pub(crate) fn expected_udp_source(control_peer: SocketAddr, requested: &Target) -> IpAddr {
     match requested {
         Target::Ip(ip) if !ip.is_unspecified() => normalize_ip(*ip),
         _ => normalize_ip(control_peer.ip()),
     }
 }
 
-fn udp_source_allowed(expected_ip: IpAddr, latched: Option<SocketAddr>, from: SocketAddr) -> bool {
+pub(crate) fn udp_source_allowed(expected_ip: IpAddr, latched: Option<SocketAddr>, from: SocketAddr) -> bool {
     match latched {
         Some(known) => known == from,
         None => normalize_ip(from.ip()) == normalize_ip(expected_ip),
@@ -1583,7 +1583,7 @@ async fn handle_direct(
 
 const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn direct_target_allowed(client: IpAddr, address: IpAddr) -> bool {
+pub(crate) fn direct_target_allowed(client: IpAddr, address: IpAddr) -> bool {
     let address = normalize_ip(address);
     if address.is_loopback() || address.is_unspecified() {
         return normalize_ip(client).is_loopback();
@@ -1591,7 +1591,7 @@ fn direct_target_allowed(client: IpAddr, address: IpAddr) -> bool {
     true
 }
 
-async fn connect_direct(host: &str, port: u16, client: IpAddr) -> std::io::Result<TcpStream> {
+pub(crate) async fn connect_direct(host: &str, port: u16, client: IpAddr) -> std::io::Result<TcpStream> {
     let mut last_error = None;
     for address in tokio::net::lookup_host((host, port)).await? {
         if !direct_target_allowed(client, address.ip()) {
@@ -1804,7 +1804,7 @@ async fn send_udp_direct(
     }
 }
 
-fn parse_udp_request(buf: &[u8]) -> Option<(Target, (u16, Vec<u8>))> {
+pub(crate) fn parse_udp_request(buf: &[u8]) -> Option<(Target, (u16, Vec<u8>))> {
     if buf.len() < 4 || buf[2] != 0 {
         return None;
     }
@@ -1849,7 +1849,7 @@ fn parse_udp_request(buf: &[u8]) -> Option<(Target, (u16, Vec<u8>))> {
     Some((target, (port, buf[pos..].to_vec())))
 }
 
-fn build_udp_reply(src: SocketAddr, data: &[u8]) -> Vec<u8> {
+pub(crate) fn build_udp_reply(src: SocketAddr, data: &[u8]) -> Vec<u8> {
     let mut pkt = vec![0x00, 0x00, 0x00];
     match src.ip() {
         IpAddr::V4(v4) => {
@@ -2948,7 +2948,7 @@ pub fn parse_request_line(line: &str) -> Option<HttpRequestLine> {
     })
 }
 
-fn forwarded_head(line: &str, head: &str) -> String {
+pub(crate) fn forwarded_head(line: &str, head: &str) -> String {
     let rest = head.split_once("\r\n").map(|(_, tail)| tail).unwrap_or("");
     let fields: Vec<&str> = rest
         .split("\r\n")
@@ -2985,7 +2985,7 @@ fn forwarded_head(line: &str, head: &str) -> String {
     out
 }
 
-async fn read_head(sock: &mut TcpStream) -> Result<(Vec<u8>, Vec<u8>)> {
+pub(crate) async fn read_head(sock: &mut TcpStream) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
 

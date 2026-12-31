@@ -1,0 +1,63 @@
+# URAether 多核心与 Clash 风格分流配置示例
+# 启动方式: aether --multi-config examples/uraether.example.yaml
+# 校验方式: aether --check-config examples/uraether.example.yaml
+
+listen:
+  socks: "127.0.0.1:1819"
+  http: "127.0.0.1:1820"
+  api: "127.0.0.1:1899"
+
+sniff: true
+default_core: "WARP"
+
+cores:
+  - name: "WARP"
+    kind: "masque"
+    enabled: true
+    transport: "h3"
+    ip_version: "v4"
+    scan: "turbo"
+
+  - name: "UR-US"
+    kind: "urnetwork"
+    enabled: false
+    urnetwork:
+      # 推荐使用 auth_code / jwt / user_auth+password，或者填入已启动的 endpoint
+      country: "United States"
+      # endpoint: "socks5://127.0.0.1:9999"
+
+  - name: "PSIPHON"
+    kind: "psiphon"
+    enabled: false
+    psiphon:
+      region: "DE"
+      mode: "auto"
+
+groups:
+  - name: "AUTO"
+    type: "fallback"
+    proxies:
+      - "WARP"
+      - "UR-US"
+      - "PSIPHON"
+
+  - name: "AI"
+    type: "select"
+    proxies:
+      - "UR-US"
+      - "WARP"
+
+rules:
+  - "GEOIP,PRIVATE,DIRECT"
+  - "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
+  - "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
+  - "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
+  - "DOMAIN-KEYWORD,doubleclick,REJECT"
+  - "DOMAIN-SUFFIX,openai.com,AI"
+  - "DOMAIN-SUFFIX,chatgpt.com,AI"
+  - "DOMAIN-SUFFIX,claude.ai,AI"
+  - "DOMAIN-SUFFIX,anthropic.com,AI"
+  - "DOMAIN-SUFFIX,github.com,WARP"
+  - "DOMAIN-SUFFIX,google.com,WARP"
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,AUTO"
