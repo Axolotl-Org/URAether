@@ -382,20 +382,26 @@ pub(crate) fn register_request() -> Result<Option<RegisterSet>> {
 }
 
 pub(crate) async fn register_identities(wanted: RegisterSet, base_config: &str) -> Result<()> {
-    let carrier = match (tor::mode(), psiphon::mode()) {
-        (tor::Mode::Reverse, psiphon::Mode::Reverse) => {
-            return Err(AetherError::from(
-                crate::cli::CliError::TwoRegistrationCarriers,
-            ));
-        }
-        (tor::Mode::Reverse, _) => Some((
+    let reverse_count = usize::from(tor::mode() == tor::Mode::Reverse)
+        + usize::from(psiphon::mode() == psiphon::Mode::Reverse)
+        + usize::from(crate::urnetwork::mode() == crate::urnetwork::Mode::Reverse);
+    if reverse_count > 1 {
+        return Err(AetherError::from(
+            crate::cli::CliError::TwoRegistrationCarriers,
+        ));
+    }
+    let carrier = match (tor::mode(), psiphon::mode(), crate::urnetwork::mode()) {
+        (tor::Mode::Reverse, _, _) => Some((
             "tor",
             tor::start_reverse(tor::state_dir(base_config)).await?,
         )),
-        (_, psiphon::Mode::Reverse) => Some((
+        (_, psiphon::Mode::Reverse, _) => Some((
             "psiphon",
             psiphon::start_reverse(psiphon::state_dir(base_config)).await?,
         )),
+        (_, _, crate::urnetwork::Mode::Reverse) => {
+            Some(("urnetwork", crate::urnetwork::start_reverse().await?))
+        }
         _ => None,
     };
     let mut carried = TaskGuard::new();

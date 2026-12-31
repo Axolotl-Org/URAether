@@ -7,8 +7,8 @@ pub enum CliError {
     #[error("unknown option '{0}'\n\n{usage}", usage = USAGE)]
     UnknownOption(String),
     #[error(
-        "--tor-reverse and --psiphon-reverse both want to carry the tunnel; pick one, or put the \
-         other inside it with --tor or --psiphon"
+        "--tor-reverse, --psiphon-reverse and --urnetwork-reverse cannot be combined; pick one, \
+         or put the others inside the tunnel with --tor, --psiphon or --urnetwork"
     )]
     TwoTunnelCarriers,
     #[error(
@@ -23,11 +23,20 @@ pub enum CliError {
          http/2, or put psiphon inside the tunnel instead with --psiphon"
     )]
     UdpOverPsiphon(String),
+    #[error(
+        "urnetwork socks5 carrier is used over tcp here and warp's wireguard endpoints answer on \
+         udp alone, so {0} cannot be dialled through --urnetwork-reverse; use --masque or --gool \
+         (runs over http/2), or put urnetwork inside the tunnel instead with --urnetwork"
+    )]
+    UdpOverUrNetwork(String),
     #[error("--bind {0} is not an address and port aether can listen on, such as 127.0.0.1:1819")]
     BadListen(String),
     #[error("--register takes masque, wg, gool, gool-classic, mim or all, not '{0}'")]
     UnknownRegistration(String),
-    #[error("--tor-reverse and --psiphon-reverse both want to carry the registration; pick one")]
+    #[error(
+        "--tor-reverse, --psiphon-reverse and --urnetwork-reverse cannot be combined for \
+         registration; pick one"
+    )]
     TwoRegistrationCarriers,
 }
 
@@ -366,6 +375,33 @@ Tor:
                            connection does not depend on downloading that list;
                            a fetched list is merged on top of it
 
+URNetwork:
+  --urnetwork              carry URNetwork inside the tunnel: aether -> warp ->
+                           urnetwork -> internet, served on --urnetwork-bind
+  --urnetwork-reverse      dial the tunnel through URNetwork (runs masque over
+                           http/2; refuses --wg and --gool-classic)
+  --urnetwork-only         no tunnel at all: the proxy on --bind is URNetwork
+  --urnetwork-bind <addr>  where URNetwork listens with --urnetwork
+                           (default 127.0.0.1:1822)
+  --urnetwork-http <addr>  also serve URNetwork as an http/connect proxy here
+  --urnetwork-endpoint <url>
+                           attach to an already-running URNetwork SOCKS5 proxy
+                           (e.g. socks5://127.0.0.1:9999) instead of spawning one
+  --urnetwork-bin <path>   path to urnetwork-proxy-socks binary
+  --urnetwork-auth-code <c>
+                           URNetwork auth code (or AETHER_URNETWORK_AUTH_CODE)
+  --urnetwork-jwt <jwt>    existing URNetwork JWT (or AETHER_URNETWORK_JWT)
+  --urnetwork-user <user>  URNetwork account user auth
+  --urnetwork-password <p> URNetwork account password
+  --urnetwork-country <c>  exit country name (e.g. \"United States\")
+  --urnetwork-region <r>   exit region name
+  --urnetwork-city <city>  exit city name
+  --urnetwork-provider-id <id>
+                           connect to a specific URNetwork provider id
+  --urnetwork-api-url <u>  custom URNetwork API URL
+  --urnetwork-platform-url <u>
+                           custom URNetwork platform websocket URL
+
   On a network that blocks tor, aether fetches its own bridges from bridgedb and
   finds the pluggable transports already on this machine, tor browser's included.
   Nothing below is needed for that; it is there to override what it picks.
@@ -494,6 +530,22 @@ Environment variables:
   AETHER_NATIVE_LIB_DIR            --native-lib-dir
   AETHER_PSIPHON_SERVER_ENTRIES    --psiphon-server-entries
   AETHER_PSIPHON_READY_SECS        how long to wait for psiphon to tunnel (180)
+  AETHER_URNETWORK                 --urnetwork (chain), reverse, or only
+  AETHER_URNETWORK_BIND            --urnetwork-bind (default 127.0.0.1:1822)
+  AETHER_URNETWORK_HTTP            --urnetwork-http
+  AETHER_URNETWORK_ENDPOINT        --urnetwork-endpoint
+  AETHER_URNETWORK_BIN             --urnetwork-bin
+  AETHER_URNETWORK_AUTH_CODE       --urnetwork-auth-code
+  AETHER_URNETWORK_JWT             --urnetwork-jwt
+  AETHER_URNETWORK_USER            --urnetwork-user
+  AETHER_URNETWORK_PASSWORD        --urnetwork-password
+  AETHER_URNETWORK_COUNTRY         --urnetwork-country
+  AETHER_URNETWORK_REGION          --urnetwork-region
+  AETHER_URNETWORK_CITY            --urnetwork-city
+  AETHER_URNETWORK_PROVIDER_ID     --urnetwork-provider-id
+  AETHER_URNETWORK_API_URL         --urnetwork-api-url
+  AETHER_URNETWORK_PLATFORM_URL    --urnetwork-platform-url
+  AETHER_URNETWORK_READY_SECS      seconds to wait for urnetwork startup (90)
   AETHER_TOR_DIR                   --tor-dir
   AETHER_TOR_DIRECT_SECS           how long to try tor plainly before bridges (75)
   AETHER_TOR_STALL_SECS            give up on a bridge after this long with no
@@ -686,6 +738,23 @@ pub fn parse_args(args: Vec<String>) -> crate::error::Result<Parsed> {
             "--psiphon-bin" => set("AETHER_PSIPHON_BIN", next_value!()),
             "--native-lib-dir" => set("AETHER_NATIVE_LIB_DIR", next_value!()),
             "--psiphon-server-entries" => set("AETHER_PSIPHON_SERVER_ENTRIES", next_value!()),
+            "--urnetwork" => set("AETHER_URNETWORK", "chain"),
+            "--urnetwork-reverse" => set("AETHER_URNETWORK", "reverse"),
+            "--urnetwork-only" => set("AETHER_URNETWORK", "only"),
+            "--urnetwork-bind" => set("AETHER_URNETWORK_BIND", next_value!()),
+            "--urnetwork-http" => set("AETHER_URNETWORK_HTTP", next_value!()),
+            "--urnetwork-endpoint" => set("AETHER_URNETWORK_ENDPOINT", next_value!()),
+            "--urnetwork-bin" => set("AETHER_URNETWORK_BIN", next_value!()),
+            "--urnetwork-auth-code" => set("AETHER_URNETWORK_AUTH_CODE", next_value!()),
+            "--urnetwork-jwt" => set("AETHER_URNETWORK_JWT", next_value!()),
+            "--urnetwork-user" => set("AETHER_URNETWORK_USER", next_value!()),
+            "--urnetwork-password" => set("AETHER_URNETWORK_PASSWORD", next_value!()),
+            "--urnetwork-country" => set("AETHER_URNETWORK_COUNTRY", next_value!()),
+            "--urnetwork-region" => set("AETHER_URNETWORK_REGION", next_value!()),
+            "--urnetwork-city" => set("AETHER_URNETWORK_CITY", next_value!()),
+            "--urnetwork-provider-id" => set("AETHER_URNETWORK_PROVIDER_ID", next_value!()),
+            "--urnetwork-api-url" => set("AETHER_URNETWORK_API_URL", next_value!()),
+            "--urnetwork-platform-url" => set("AETHER_URNETWORK_PLATFORM_URL", next_value!()),
             "--mark" => set("AETHER_MARK", next_value!()),
             "--exit-loc" => set("AETHER_EXIT_LOC", next_value!()),
             "--exit-loc-secs" => set("AETHER_EXIT_LOC_SECS", next_value!()),

@@ -223,6 +223,7 @@ pub(crate) fn check_protocol(label: &str, carries_masque: bool) -> Result<()> {
     }
     if crate::tor::mode() == crate::tor::Mode::Reverse
         || crate::psiphon::mode() == crate::psiphon::Mode::Reverse
+        || crate::urnetwork::mode() == crate::urnetwork::Mode::Reverse
     {
         return Err(HandoffError::NeedsHttp3.into());
     }

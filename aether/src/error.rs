@@ -39,6 +39,9 @@ pub enum AetherError {
     Psiphon(#[from] crate::psiphon::PsiphonError),
 
     #[error(transparent)]
+    UrNetwork(#[from] crate::urnetwork::UrNetworkError),
+
+    #[error(transparent)]
     Tor(#[from] crate::tor::TorError),
 
     #[error(transparent)]

@@ -39,6 +39,7 @@ pub mod tls;
 pub mod tor;
 pub mod tunnelping;
 pub mod upstream;
+pub mod urnetwork;
 pub mod wg_prober;
 pub mod wireguard;
 pub mod zerotrust;
@@ -140,7 +141,14 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
         return psiphon::run_only(listeners.into_socks(), listen, state).await;
     }
 
-    if tor::mode() == tor::Mode::Reverse && psiphon::mode() == psiphon::Mode::Reverse {
+    if urnetwork::mode() == urnetwork::Mode::Only {
+        return urnetwork::run_only(listeners.into_socks(), listen).await;
+    }
+
+    let reverse_count = usize::from(tor::mode() == tor::Mode::Reverse)
+        + usize::from(psiphon::mode() == psiphon::Mode::Reverse)
+        + usize::from(urnetwork::mode() == urnetwork::Mode::Reverse);
+    if reverse_count > 1 {
         return Err(AetherError::from(crate::cli::CliError::TwoTunnelCarriers));
     }
 
@@ -162,6 +170,10 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
     if psiphon::mode() == psiphon::Mode::Only {
         let state = psiphon::state_dir(&base_config);
         return psiphon::run_only(listeners.into_socks(), listen, state).await;
+    }
+
+    if urnetwork::mode() == urnetwork::Mode::Only {
+        return urnetwork::run_only(listeners.into_socks(), listen).await;
     }
 
     if protocol != Protocol::WarpInWarp && !pinned_wiw.is_empty() {
@@ -260,6 +272,40 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
             log::info!("[+] the tunnel is dialled through psiphon on the http/2 carrier");
         }
         psiphon::Mode::Only | psiphon::Mode::Off => {}
+    }
+
+    match urnetwork::mode() {
+        urnetwork::Mode::Chain => {
+            let through = held;
+            let chain = tokio::spawn(urnetwork::run_chain(through));
+            watch_chain(
+                "urnetwork",
+                INSIDE_THE_TUNNEL,
+                chain,
+                core_end.clone(),
+                &mut tor_and_psiphon,
+            );
+        }
+        urnetwork::Mode::Reverse => {
+            if needs_udp_to_warp(protocol, gool_classic()) {
+                return Err(AetherError::from(crate::cli::CliError::UdpOverUrNetwork(
+                    protocol.label().to_string(),
+                )));
+            }
+
+            let (socks, carrier) = urnetwork::start_reverse().await?;
+            watch_chain(
+                "urnetwork",
+                CARRYING_THE_TUNNEL,
+                carrier,
+                core_end.clone(),
+                &mut tor_and_psiphon,
+            );
+            crate::settings::set("AETHER_UPSTREAM", carrier_upstream("urnetwork", socks)?);
+            crate::settings::set("AETHER_MASQUE_HTTP2", "1");
+            log::info!("[+] the tunnel is dialled through urnetwork on the http/2 carrier");
+        }
+        urnetwork::Mode::Only | urnetwork::Mode::Off => {}
     }
     drop(core_end);
 
